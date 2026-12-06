@@ -6,6 +6,20 @@ Ashore starts one [gvx](https://github.com/gfire-sigs/gvx) sandbox whose first p
 
 This is a prototype. macOS is the first platform. `ashore menu` puts an icon in the menu bar; the panel behind it shows CPU, memory, and network. Quit Menu closes that item and leaves dockerd running.
 
+## Install
+
+Apple Silicon, macOS 26 or newer, and the Docker CLI.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/iwanhae/ashore/main/scripts/install.sh | sh
+```
+
+The script downloads the release, signs it on this Mac, and installs `ashore` on `PATH`. It then starts dockerd and selects a Docker context named `ashore`. The first start pulls `docker:dind` and can take several minutes. An admin password is requested when `/usr/local/bin` is not writable.
+
+```sh
+docker run --rm alpine echo ok
+```
+
 ## Build
 
 Go 1.27.4 or newer. The build downloads gvx as the module `z.gfire.dev/gvx`.
@@ -19,12 +33,14 @@ On macOS the script ad-hoc signs the binary with `com.apple.security.hypervisor`
 ## Run
 
 ```sh
-./ashore start
+ashore start
 docker context create ashore --docker "host=unix://$HOME/.ashore/docker.sock"
 docker context use ashore
 docker run --rm alpine echo ok
-./ashore stop
+ashore stop
 ```
+
+The install script runs `start` and selects the context. A binary built in this repository is `./ashore`.
 
 `start` returns when `dockerd` answers `/_ping`. The first start pulls `docker:dind` and can take several minutes. The engine keeps running after `start` exits. `stop` sends it SIGTERM.
 
