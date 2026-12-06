@@ -160,6 +160,62 @@ static NSString *arrow(NSString *prefix, NSString *value) {
 
 static CGFloat colX(int i) { return kPad + i * (kCol + kGap); }
 
+// One fluke. The tips are the high outer points, the trailing edge falls
+// into a notch, and a short peduncle crosses the water line.
+static NSBezierPath *flukeMark(CGFloat x, CGFloat y) {
+	NSBezierPath *fluke = [NSBezierPath bezierPath];
+	[fluke moveToPoint:NSMakePoint(x + 0.55, y + 14.15)];
+	[fluke lineToPoint:NSMakePoint(x + 1.35, y + 14.85)];
+	[fluke curveToPoint:NSMakePoint(x + 7.15, y + 12.55)
+		controlPoint1:NSMakePoint(x + 3.3, y + 13.15)
+		controlPoint2:NSMakePoint(x + 5.5, y + 12.35)];
+	[fluke lineToPoint:NSMakePoint(x + 9.0, y + 9.85)];
+	[fluke lineToPoint:NSMakePoint(x + 10.85, y + 12.55)];
+	[fluke curveToPoint:NSMakePoint(x + 16.65, y + 14.85)
+		controlPoint1:NSMakePoint(x + 12.5, y + 12.35)
+		controlPoint2:NSMakePoint(x + 14.7, y + 13.15)];
+	[fluke lineToPoint:NSMakePoint(x + 17.45, y + 14.15)];
+	[fluke curveToPoint:NSMakePoint(x + 11.35, y + 6.55)
+		controlPoint1:NSMakePoint(x + 16.15, y + 9.4)
+		controlPoint2:NSMakePoint(x + 13.55, y + 6.7)];
+	[fluke lineToPoint:NSMakePoint(x + 11.05, y + 2.55)];
+	[fluke lineToPoint:NSMakePoint(x + 6.95, y + 2.55)];
+	[fluke lineToPoint:NSMakePoint(x + 6.65, y + 6.55)];
+	[fluke curveToPoint:NSMakePoint(x + 0.55, y + 14.15)
+		controlPoint1:NSMakePoint(x + 4.45, y + 6.7)
+		controlPoint2:NSMakePoint(x + 1.85, y + 9.4)];
+	[fluke closePath];
+	return fluke;
+}
+
+// Filled while the engine is up, outlined when it is stopped.
+static void drawAshoreMark(NSRect rect, BOOL live) {
+	CGFloat x = NSMinX(rect);
+	CGFloat y = NSMinY(rect);
+	NSColor *ink = [NSColor colorWithWhite:0 alpha:live ? 1 : 0.55];
+	[ink set];
+
+	NSBezierPath *fluke = flukeMark(x, y);
+	if (live) {
+		[fluke fill];
+	} else {
+		fluke.lineWidth = 1.2;
+		fluke.lineJoinStyle = NSLineJoinStyleRound;
+		fluke.lineCapStyle = NSLineCapStyleRound;
+		[fluke stroke];
+	}
+
+	NSBezierPath *surface = [NSBezierPath bezierPath];
+	surface.lineWidth = live ? 1.35 : 1.15;
+	surface.lineCapStyle = NSLineCapStyleRound;
+	CGFloat water = y + 4.15;
+	[surface moveToPoint:NSMakePoint(x + 0.7, water)];
+	[surface lineToPoint:NSMakePoint(x + 6.15, water)];
+	[surface moveToPoint:NSMakePoint(x + 11.85, water)];
+	[surface lineToPoint:NSMakePoint(x + 17.3, water)];
+	[surface stroke];
+}
+
 static void drawTrack(NSRect rect, BOOL dark) {
 	NSColor *c = dark ? [NSColor colorWithWhite:1 alpha:0.07] : [NSColor colorWithWhite:0 alpha:0.05];
 	[c setFill];
@@ -424,41 +480,10 @@ static CGFloat panelHeight(NSDictionary *model) {
 }
 
 - (NSImage *)barImage {
-	NSDictionary *total = self.model[@"total"];
-	NSString *state = self.model[@"state"];
-	BOOL live = [state isEqualToString:@"running"];
-	CGFloat letter = 8;
-	CGFloat chartW = live ? 16 : 0;
-	CGFloat inner = live ? 1 : 0;
-	CGFloat gap = 5;
-	CGFloat group = letter + inner + chartW;
-	CGFloat width = 3 * group + 2 * gap;
-	CGFloat height = 15;
-	NSImage *image = [NSImage imageWithSize:NSMakeSize(width, height) flipped:NO drawingHandler:^BOOL(NSRect dst) {
-		NSArray *hists = @[ total[@"cpuH"] ?: @[], total[@"memH"] ?: @[], total[@"rxH"] ?: @[] ];
-		NSArray *letters = @[ @"C", @"M", @"N" ];
-		NSFont *font = [NSFont systemFontOfSize:9 weight:NSFontWeightMedium];
-		NSColor *ink = [NSColor colorWithWhite:0 alpha:live ? 0.9 : 0.35];
-		for (NSUInteger i = 0; i < 3; i++) {
-			CGFloat x = i * (group + gap);
-			drawText(letters[i], NSMakeRect(x, 2, letter, 12), font, ink, NSTextAlignmentLeft);
-			if (!live) {
-				continue;
-			}
-			NSRect chart = NSMakeRect(x + letter + inner, 2, chartW, 11);
-			double maxv = arrayMax(hists[i]);
-			if (i == 2) {
-				double tx = arrayMax(total[@"txH"]);
-				if (tx > maxv) {
-					maxv = tx;
-				}
-			}
-			maxv = chartMax(maxv);
-			drawSeries(hists[i], chart, ink, maxv, YES, 0, 1);
-			if (i == 2) {
-				drawSeries(total[@"txH"], chart, [NSColor colorWithWhite:0 alpha:0.4], maxv, YES, 0, 1);
-			}
-		}
+	NSString *state = self.model[@"state"] ?: @"stopped";
+	BOOL live = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
+	NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+		drawAshoreMark(NSMakeRect(0, 0, 18, 18), live);
 		return YES;
 	}];
 	image.template = YES;

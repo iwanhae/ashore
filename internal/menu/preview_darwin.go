@@ -49,7 +49,10 @@ func Preview(dir string) error {
 	if err := render(flat, filepath.Join(dir, "panel-flat.png"), 0); err != nil {
 		return err
 	}
-	return renderBar(running, filepath.Join(dir, "bar.png"))
+	if err := renderBar(running, filepath.Join(dir, "bar.png")); err != nil {
+		return err
+	}
+	return renderBar(stopped, filepath.Join(dir, "bar-stopped.png"))
 }
 
 func flatFixture() series.Model {

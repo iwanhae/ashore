@@ -4,7 +4,7 @@ Docker on Mac, without a Linux virtual machine.
 
 Ashore starts one [gvx](https://github.com/gfire-sigs/gvx) sandbox whose first process is `dockerd`. The Docker CLI talks to a Unix socket on the host. Images and containers stay in an ext4 volume across restarts.
 
-This is a prototype. macOS is the first platform. `ashore menu` puts CPU, memory, and network in the menu bar; Quit Menu closes that item and leaves dockerd running.
+This is a prototype. macOS is the first platform. `ashore menu` puts an icon in the menu bar; the panel behind it shows CPU, memory, and network. Quit Menu closes that item and leaves dockerd running.
 
 ## Build
 
