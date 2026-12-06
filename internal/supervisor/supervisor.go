@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -20,65 +21,51 @@ const (
 	stopTimeout  = 45 * time.Second
 )
 
-// Start launches `ashore engine` in its own session and waits until dockerd
-// answers /_ping. The child keeps running after Start returns.
+// Start launches the engine, waits until dockerd answers /_ping, and opens
+// the menu bar. An engine that is already running is left in place; the menu
+// is still started. The children keep running after Start returns.
 func Start(ctx context.Context, stateDir string) error {
+	if err := EnsureEngine(ctx, stateDir); err != nil {
+		return err
+	}
+	if err := ensureMenu(stateDir); err != nil {
+		fmt.Fprintf(os.Stderr, "menu: %s\n", err)
+	}
+	return nil
+}
+
+// EnsureEngine launches `ashore engine` when no live engine is recorded.
+func EnsureEngine(ctx context.Context, stateDir string) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("ashore starts the engine on macOS in this prototype")
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
 	}
 	cfg, err := config.Load(stateDir)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return err
-	}
 	if err := config.SaveIfMissing(stateDir, cfg); err != nil {
 		return err
 	}
+	return ensureEngine(ctx, stateDir, cfg)
+}
+
+func ensureEngine(ctx context.Context, stateDir string, cfg config.Config) error {
 	if pid, ok := enginePID(stateDir); ok {
 		fmt.Printf("engine: already running (pid %d)\n", pid)
 		printReady(cfg)
 		return nil
 	}
-
-	logPath := stateDir + string(os.PathSeparator) + config.LogFile
-	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	pid, err := spawn(stateDir, "engine", config.LogFile, config.PidFile)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(logf, "\n--- ashore engine %s ---\n", time.Now().Format(time.RFC3339))
-
-	exe, err := os.Executable()
-	if err != nil {
-		_ = logf.Close()
-		return fmt.Errorf("ashore: find this executable: %w", err)
-	}
-	cmd := exec.Command(exe, "engine")
-	cmd.Env = replaceEnv(os.Environ(), "ASHORE_STATE_DIR", stateDir)
-	cmd.Dir = stateDir
-	cmd.Stdout = logf
-	cmd.Stderr = logf
-	cmd.SysProcAttr = detachSysProcAttr()
-	if err := cmd.Start(); err != nil {
-		_ = logf.Close()
-		return err
-	}
-	pid := cmd.Process.Pid
-	if err := writePID(stateDir, pid); err != nil {
-		_ = cmd.Process.Kill()
-		_ = logf.Close()
-		return err
-	}
-	// The parent exits after readiness. Releasing the handle lets the child
-	// be reparented instead of becoming a zombie of this short-lived process.
-	_ = cmd.Process.Release()
-	_ = logf.Close()
-
 	fmt.Printf("starting dockerd (pid %d). the first launch pulls %s.\n", pid, cfg.Image)
+	logPath := filepath.Join(stateDir, config.LogFile)
 	tailCtx, tailCancel := context.WithCancel(ctx)
 	go followFile(tailCtx, logPath, os.Stdout)
-
 	err = waitReady(ctx, cfg.Socket, pid)
 	tailCancel()
 	if err != nil {
@@ -89,6 +76,56 @@ func Start(ctx context.Context, stateDir string) error {
 	fmt.Printf("engine: running (pid %d)\n", pid)
 	printReady(cfg)
 	return nil
+}
+
+func ensureMenu(stateDir string) error {
+	if pid, ok := menuPID(stateDir); ok {
+		fmt.Printf("menu: already running (pid %d)\n", pid)
+		return nil
+	}
+	pid, err := spawn(stateDir, "menu", config.MenuLogFile, config.MenuPidFile)
+	if err != nil {
+		return err
+	}
+	time.Sleep(400 * time.Millisecond)
+	if !alive(pid) || !isMarked(pid, "menu") {
+		return fmt.Errorf("ashore: menu exited; see %s", filepath.Join(stateDir, config.MenuLogFile))
+	}
+	fmt.Printf("menu: running (pid %d)\n", pid)
+	return nil
+}
+
+// spawn runs `ashore <command>` in its own session. The caller releases the
+// process so a short-lived parent does not keep it as a zombie.
+func spawn(stateDir, command, logName, pidName string) (int, error) {
+	logPath := filepath.Join(stateDir, logName)
+	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer logf.Close()
+	fmt.Fprintf(logf, "\n--- ashore %s %s ---\n", command, time.Now().Format(time.RFC3339))
+
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, fmt.Errorf("ashore: find this executable: %w", err)
+	}
+	cmd := exec.Command(exe, command)
+	cmd.Env = replaceEnv(os.Environ(), "ASHORE_STATE_DIR", stateDir)
+	cmd.Dir = stateDir
+	cmd.Stdout = logf
+	cmd.Stderr = logf
+	cmd.SysProcAttr = detachSysProcAttr()
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	pid := cmd.Process.Pid
+	if err := writeNamedPID(stateDir, pidName, pid); err != nil {
+		_ = cmd.Process.Kill()
+		return 0, err
+	}
+	_ = cmd.Process.Release()
+	return pid, nil
 }
 
 // Stop signals the engine and waits for it to exit.
@@ -121,11 +158,16 @@ func Stop(stateDir string) error {
 	return nil
 }
 
-// Status prints whether the engine process and the Docker API are up.
+// Status prints whether the menu, the engine, and the Docker API are up.
 func Status(stateDir string) error {
 	cfg, err := config.Load(stateDir)
 	if err != nil {
 		return err
+	}
+	if pid, ok := menuPID(stateDir); ok {
+		fmt.Printf("menu: running (pid %d)\n", pid)
+	} else {
+		fmt.Println("menu: stopped")
 	}
 	pid, ok := enginePID(stateDir)
 	if !ok {
@@ -146,7 +188,7 @@ func Status(stateDir string) error {
 // Logs prints the engine log. follow blocks until ctx is canceled, copying
 // new bytes as they are written.
 func Logs(ctx context.Context, stateDir string, follow bool) error {
-	path := stateDir + string(os.PathSeparator) + config.LogFile
+	path := filepath.Join(stateDir, config.LogFile)
 	if follow {
 		followFile(ctx, path, os.Stdout)
 		return nil

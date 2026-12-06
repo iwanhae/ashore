@@ -19,6 +19,10 @@ const (
 	PidFile = "engine.pid"
 	// LogFile is the engine's stdout and stderr.
 	LogFile = "engine.log"
+	// MenuPidFile records the menu bar process id.
+	MenuPidFile = "menu.pid"
+	// MenuLogFile is the menu process stdout and stderr.
+	MenuLogFile = "menu.log"
 
 	// DefaultImage is the guest that runs dockerd.
 	DefaultImage = "docker:dind"

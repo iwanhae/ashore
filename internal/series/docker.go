@@ -1,0 +1,156 @@
+package series
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Client reads the Docker Engine API over a Unix socket.
+type Client struct {
+	socket string
+	http   *http.Client
+}
+
+func NewClient(socket string) *Client {
+	return &Client{
+		socket: socket,
+		http: &http.Client{
+			Timeout: 2 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+				},
+			},
+		},
+	}
+}
+
+type listed struct {
+	ID    string   `json:"Id"`
+	Names []string `json:"Names"`
+	State string   `json:"State"`
+}
+
+type statsBody struct {
+	CPU struct {
+		Usage struct {
+			Total uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		System uint64 `json:"system_cpu_usage"`
+		Online int    `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	Mem struct {
+		Usage float64            `json:"usage"`
+		Stats map[string]float64 `json:"stats"`
+	} `json:"memory_stats"`
+	Networks map[string]struct {
+		Rx uint64 `json:"rx_bytes"`
+		Tx uint64 `json:"tx_bytes"`
+	} `json:"networks"`
+}
+
+// Poll lists running containers and reads one stats sample for each.
+func (c *Client) Poll(ctx context.Context) ([]Sample, error) {
+	refs, err := c.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Sample, 0, len(refs))
+	for _, ref := range refs {
+		sm, err := c.stats(ctx, ref.ID, ref.Name)
+		if err != nil {
+			out = append(out, Sample{ID: ref.ID, Name: ref.Name, Missing: true})
+			continue
+		}
+		out = append(out, sm)
+	}
+	return out, nil
+}
+
+type ref struct{ ID, Name string }
+
+func (c *Client) list(ctx context.Context) ([]ref, error) {
+	var body []listed
+	if err := c.get(ctx, "/containers/json?all=1", &body); err != nil {
+		return nil, err
+	}
+	out := make([]ref, 0, len(body))
+	for _, item := range body {
+		if item.State != "" && item.State != "running" {
+			continue
+		}
+		name := ""
+		if len(item.Names) > 0 {
+			name = strings.TrimPrefix(item.Names[0], "/")
+		}
+		if name == "" {
+			name = shortID(item.ID)
+		}
+		out = append(out, ref{ID: item.ID, Name: name})
+	}
+	return out, nil
+}
+
+func (c *Client) stats(ctx context.Context, id, name string) (Sample, error) {
+	var body statsBody
+	if err := c.get(ctx, "/containers/"+id+"/stats?stream=0", &body); err != nil {
+		return Sample{}, err
+	}
+	sm := Sample{
+		ID: id, Name: name,
+		CPUTotal: body.CPU.Usage.Total,
+		SysTotal: body.CPU.System,
+		Online:   body.CPU.Online,
+		MemOK:    body.Mem.Usage > 0 || body.Mem.Stats != nil,
+		NetOK:    body.Networks != nil,
+	}
+	sm.Mem = memoryUsage(body.Mem.Usage, body.Mem.Stats)
+	for _, n := range body.Networks {
+		sm.Rx += n.Rx
+		sm.Tx += n.Tx
+	}
+	return sm, nil
+}
+
+func memoryUsage(usage float64, stats map[string]float64) float64 {
+	if stats == nil {
+		return usage
+	}
+	if v, ok := stats["total_inactive_file"]; ok && v < usage {
+		return usage - v
+	}
+	if v, ok := stats["inactive_file"]; ok && v < usage {
+		return usage - v
+	}
+	return usage
+}
+
+func (c *Client) get(ctx context.Context, path string, dest any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
+	if err != nil {
+		return err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		snippet, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+		return fmt.Errorf("docker %s: %s: %s", path, res.Status, strings.TrimSpace(string(snippet)))
+	}
+	return json.NewDecoder(res.Body).Decode(dest)
+}
+
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}

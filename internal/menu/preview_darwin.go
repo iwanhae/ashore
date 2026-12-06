@@ -1,0 +1,104 @@
+//go:build darwin
+
+package menu
+
+/*
+#cgo LDFLAGS: -framework Cocoa
+#include "panel.h"
+#include <stdlib.h>
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"unsafe"
+
+	"ashore/internal/series"
+)
+
+// Preview writes PNGs of the panel and the menu-bar image into dir.
+func Preview(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	running, err := json.Marshal(runningFixture())
+	if err != nil {
+		return err
+	}
+	stopped, err := json.Marshal(series.Model{State: "stopped"})
+	if err != nil {
+		return err
+	}
+	if err := render(running, filepath.Join(dir, "panel.png"), 0); err != nil {
+		return err
+	}
+	if err := render(running, filepath.Join(dir, "panel-dark.png"), 1); err != nil {
+		return err
+	}
+	if err := render(stopped, filepath.Join(dir, "stopped.png"), 0); err != nil {
+		return err
+	}
+	return renderBar(running, filepath.Join(dir, "bar.png"))
+}
+
+func render(doc []byte, path string, dark int) error {
+	body := C.CString(string(doc))
+	defer C.free(unsafe.Pointer(body))
+	dst := C.CString(path)
+	defer C.free(unsafe.Pointer(dst))
+	if C.AshoreMenuRenderPNG(body, dst, C.int(dark)) == 0 {
+		return fmt.Errorf("ashore: render %s", path)
+	}
+	return nil
+}
+
+func renderBar(doc []byte, path string) error {
+	body := C.CString(string(doc))
+	defer C.free(unsafe.Pointer(body))
+	dst := C.CString(path)
+	defer C.free(unsafe.Pointer(dst))
+	if C.AshoreMenuRenderBarPNG(body, dst) == 0 {
+		return fmt.Errorf("ashore: render %s", path)
+	}
+	return nil
+}
+
+func runningFixture() series.Model {
+	n := 36
+	cpu := wave(n, func(i int) float64 { return 18 + 14*math.Sin(float64(i)/5) })
+	mem := wave(n, func(i int) float64 { return 70*(1<<20) + float64(i)*(1<<20) })
+	rx := wave(n, func(i int) float64 { return 8*(1<<10) + float64(i)*400 })
+	tx := wave(n, func(i int) float64 { return 2*(1<<10) + float64(i)*80 })
+	webCPU := wave(n, func(i int) float64 { return 12 + 8*math.Sin(float64(i)/4) })
+	webMem := wave(n, func(i int) float64 { return 48 * (1 << 20) })
+	webRx := wave(n, func(i int) float64 { return 6 * (1 << 10) })
+	webTx := wave(n, func(i int) float64 { return 1500 })
+	jobCPU := wave(n, func(i int) float64 { return 4 + float64(i)/6 })
+	jobMem := wave(n, func(i int) float64 { return 22 * (1 << 20) })
+	jobRx := wave(n, func(i int) float64 { return 2 * (1 << 10) })
+	jobTx := wave(n, func(i int) float64 { return 400 })
+	return series.Model{
+		State: "running",
+		Total: series.Row{
+			CPU: "32%", Mem: "92 MB", Rx: "22 KB/s", Tx: "4.8 KB/s",
+			CPUH: cpu, MemH: mem, RxH: rx, TxH: tx,
+		},
+		Rows: []series.Row{
+			{Name: "web", CPU: "20%", Mem: "48 MB", Rx: "6.0 KB/s", Tx: "1.5 KB/s", CPUH: webCPU, MemH: webMem, RxH: webRx, TxH: webTx},
+			{Name: "worker", CPU: "9.8%", Mem: "22 MB", Rx: "2.0 KB/s", Tx: "400 B/s", CPUH: jobCPU, MemH: jobMem, RxH: jobRx, TxH: jobTx},
+		},
+		More: 2,
+	}
+}
+
+func wave(n int, fn func(int) float64) []any {
+	out := make([]any, 100)
+	for i := 0; i < n; i++ {
+		out[100-n+i] = fn(i)
+	}
+	return out
+}

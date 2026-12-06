@@ -1,0 +1,128 @@
+//go:build darwin
+
+package menu
+
+/*
+#cgo LDFLAGS: -framework Cocoa
+#include "panel.h"
+#include <stdlib.h>
+*/
+import "C"
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+	"unsafe"
+
+	"ashore/internal/config"
+	"ashore/internal/dockersock"
+	"ashore/internal/series"
+	"ashore/internal/supervisor"
+)
+
+func init() {
+	// AppKit creates windows and the status item on the process main thread.
+	// Locking during init keeps this goroutine there before the scheduler moves it.
+	runtime.LockOSThread()
+}
+
+// Run draws the menu bar until the process is asked to quit.
+func Run(ctx context.Context, stateDir string) error {
+	if pid, ok := supervisor.MenuPID(stateDir); ok && pid != os.Getpid() {
+		return fmt.Errorf("menu already running (pid %d)", pid)
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	menuDir = stateDir
+	pidPath := filepath.Join(stateDir, config.MenuPidFile)
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(pidPath)
+
+	C.AshoreMenuInit()
+	go func() {
+		<-ctx.Done()
+		C.AshoreMenuStop()
+	}()
+	go sampleLoop(ctx, stateDir)
+	C.AshoreMenuRun()
+	return nil
+}
+
+func sampleLoop(ctx context.Context, stateDir string) {
+	var st series.State
+	var client *series.Client
+	var socket string
+	var last series.Model
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		publish(takeSample(stateDir, &st, &client, &socket, &last))
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		case <-wake:
+		}
+	}
+}
+
+func takeSample(stateDir string, st *series.State, client **series.Client, socket *string, last *series.Model) series.Model {
+	cfg, err := config.Load(stateDir)
+	if err != nil {
+		*last = st.Stop()
+		return *last
+	}
+	_, eng := supervisor.EnginePID(stateDir)
+	up := dockersock.Ping(cfg.Socket)
+	if !eng && !up {
+		*last = st.Stop()
+		return *last
+	}
+	if !up {
+		*last = st.Starting()
+		return *last
+	}
+	if *client == nil || *socket != cfg.Socket {
+		*client = series.NewClient(cfg.Socket)
+		*socket = cfg.Socket
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	samples, err := (*client).Poll(ctx)
+	if err != nil {
+		if last.State == "running" {
+			return *last
+		}
+		*last = st.Starting()
+		return *last
+	}
+	*last = st.Observe(time.Now(), samples)
+	return *last
+}
+
+func publish(model series.Model) {
+	buf, err := json.Marshal(model)
+	if err != nil {
+		return
+	}
+	cstr := C.CString(string(buf))
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuApply(cstr)
+}
+
+var wake = make(chan struct{}, 1)
+
+func poke() {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}

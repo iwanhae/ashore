@@ -4,7 +4,7 @@ Docker on Mac, without a Linux virtual machine.
 
 Ashore starts one [gvx](https://github.com/gfire-sigs/gvx) sandbox whose first process is `dockerd`. The Docker CLI talks to a Unix socket on the host. Images and containers stay in an ext4 volume across restarts.
 
-This is a prototype. The menu-bar status item is not built yet. macOS is the first platform.
+This is a prototype. macOS is the first platform. `ashore menu` puts CPU, memory, and network in the menu bar; Quit Menu closes that item and leaves dockerd running.
 
 ## Build
 
@@ -34,7 +34,8 @@ State lives in `~/.ashore`:
 | :--- | :--- |
 | `docker.sock` | Docker Engine API |
 | `config.json` | Written on first start |
-| `engine.pid`, `engine.log` | Supervisor state |
+| `engine.pid`, `engine.log` | Engine process |
+| `menu.pid`, `menu.log` | Menu bar process |
 | `volumes/` | ext4 image for `/var/lib/docker` |
 | `cache/` | OCI layers for the engine image |
 
@@ -56,7 +57,8 @@ Published container ports bind on `127.0.0.1`.
 ashore start
 ashore stop
 ashore status
+ashore menu
 ashore logs [-f]
 ```
 
-`ashore engine` is the child process. `start` launches it detached.
+`ashore engine` is the child that runs dockerd. `ashore menu` is a separate child that draws the status item. `start` launches both, detached. `stop` stops dockerd and leaves the menu running.
