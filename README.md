@@ -8,7 +8,7 @@ This is a prototype. macOS is the first platform. `ashore menu` puts an icon in 
 
 ## Build
 
-Go 1.27.4 or newer, and a sibling checkout of gvx at `../gvx` (see the `replace` line in `go.mod`).
+Go 1.27.4 or newer. The build downloads gvx as the module `z.gfire.dev/gvx`.
 
 ```sh
 ./scripts/build-darwin.sh

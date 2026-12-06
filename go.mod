@@ -2,7 +2,7 @@ module ashore
 
 go 1.27.4
 
-require z.gfire.dev/gvx v0.0.0
+require z.gfire.dev/gvx v0.31.10002026113001-0.20261206045536-2cf525dc5f44
 
 require (
 	github.com/distribution/reference v0.6.0 // indirect
@@ -23,5 +23,3 @@ require (
 	golang.zx2c4.com/wireguard v0.0.0-20261006164505-2631ce99a06f // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
-
-replace z.gfire.dev/gvx => ../gvx

@@ -38,3 +38,5 @@ google.golang.org/protobuf v1.36.11 h1:fV6ZwhNocDyBLK0dj+fg8ektcVegBBuEolpbTQyBN
 google.golang.org/protobuf v1.36.11/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
 gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c h1:m/r7OM+Y2Ty1sgBQ7Qb27VgIMBW8ZZhT4gLnUyDIhzI=
 gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c/go.mod h1:3r5CMtNQMKIvBlrmM9xWUNamjKBYPOWyXOjmg5Kts3g=
+z.gfire.dev/gvx v0.31.10002026113001-0.20261206045536-2cf525dc5f44 h1:SxHOMmAOd2h+vTy0hheEZRATfho1hzDsK38TV/nbXjw=
+z.gfire.dev/gvx v0.31.10002026113001-0.20261206045536-2cf525dc5f44/go.mod h1:Ae6snxR/fDObKxZiqh/kWXBbS/9iFKmC4WTqtd218h4=
