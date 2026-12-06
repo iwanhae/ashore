@@ -42,7 +42,31 @@ func Preview(dir string) error {
 	if err := render(stopped, filepath.Join(dir, "stopped.png"), 0); err != nil {
 		return err
 	}
+	flat, err := json.Marshal(flatFixture())
+	if err != nil {
+		return err
+	}
+	if err := render(flat, filepath.Join(dir, "panel-flat.png"), 0); err != nil {
+		return err
+	}
 	return renderBar(running, filepath.Join(dir, "bar.png"))
+}
+
+func flatFixture() series.Model {
+	n := 40
+	zeros := wave(n, func(int) float64 { return 0 })
+	mem := wave(n, func(int) float64 { return 17 * (1 << 20) })
+	return series.Model{
+		State: "running",
+		Total: series.Row{
+			CPU: "0%", Mem: "17 MB", Rx: "0 B/s", Tx: "0 B/s",
+			CPUH: zeros, MemH: mem, RxH: zeros, TxH: zeros,
+		},
+		Rows: []series.Row{{
+			Name: "dazzling_dijkstra", CPU: "0%", Mem: "17 MB", Rx: "0 B/s", Tx: "0 B/s",
+			CPUH: zeros, MemH: mem, RxH: zeros, TxH: zeros,
+		}},
+	}
 }
 
 func render(doc []byte, path string, dark int) error {

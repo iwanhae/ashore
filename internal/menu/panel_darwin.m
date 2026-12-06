@@ -1,23 +1,24 @@
 #import <Cocoa/Cocoa.h>
 #import "panel.h"
 
-static const CGFloat kWidth = 440;
+static const CGFloat kWidth = 360;
 static const CGFloat kPad = 16;
 static const CGFloat kGap = 12;
-static const CGFloat kCol = 128;
-static const CGFloat kTitle = 22;
-static const CGFloat kAfterTitle = 14;
-static const CGFloat kValue = 16;
-static const CGFloat kLabel = 15;
-static const CGFloat kChart = 40;
+static const CGFloat kCol = (kWidth - 2 * kPad - 2 * kGap) / 3.0;
+static const CGFloat kHeader = 18;
+static const CGFloat kAfterHeader = 12;
+static const CGFloat kValue = 15;
+static const CGFloat kLabel = 13;
+static const CGFloat kChart = 32;
 static const CGFloat kAxis = 16;
-static const CGFloat kAgg = kValue * 2 + kLabel + 4 + kChart + kAxis;
-static const CGFloat kRowName = 18;
-static const CGFloat kRowValues = 32;
-static const CGFloat kRowChart = 32;
-static const CGFloat kRowGap = 8;
-static const CGFloat kRow = kRowName + kRowValues + 4 + kRowChart + kRowGap;
-static const CGFloat kButton = 28;
+static const CGFloat kAgg = kValue * 2 + kLabel + 6 + kChart + kAxis;
+static const CGFloat kRowName = 16;
+static const CGFloat kRowValues = 28;
+static const CGFloat kRowChart = 18;
+static const CGFloat kRowGap = 10;
+static const CGFloat kRow = kRowName + kRowValues + kRowChart + kRowGap;
+static const CGFloat kButton = 24;
+static const CGFloat kBeforeButtons = 14;
 
 static NSColor *RGB(unsigned hex) {
 	return [NSColor colorWithCalibratedRed:((hex >> 16) & 0xff) / 255.0
@@ -62,22 +63,37 @@ static double arrayMax(NSArray *hist) {
 	return m;
 }
 
-static void strokeSeries(NSArray *hist, NSRect rect, NSColor *color, double maxv, BOOL yUp) {
+static void closeArea(NSBezierPath *area, NSPoint last, CGFloat baseline) {
+	[area lineToPoint:NSMakePoint(last.x, baseline)];
+	[area closePath];
+}
+
+// drawSeries strokes one history. fillAlpha above zero paints under the line,
+// which the menu-bar template image skips so the spark stays a hairline.
+static void drawSeries(NSArray *hist, NSRect rect, NSColor *color, double maxv, BOOL yUp, CGFloat fillAlpha, CGFloat lineWidth) {
 	if (![hist isKindOfClass:[NSArray class]] || hist.count == 0 || maxv <= 0) {
 		return;
 	}
-	NSBezierPath *path = [NSBezierPath bezierPath];
-	path.lineWidth = 1.25;
-	path.lineJoinStyle = NSLineJoinStyleRound;
-	path.lineCapStyle = NSLineCapStyleRound;
+	NSBezierPath *stroke = [NSBezierPath bezierPath];
+	stroke.lineWidth = lineWidth;
+	stroke.lineJoinStyle = NSLineJoinStyleRound;
+	stroke.lineCapStyle = NSLineCapStyleRound;
+	NSBezierPath *area = fillAlpha > 0 ? [NSBezierPath bezierPath] : nil;
 	BOOL pen = NO;
+	NSUInteger seg = 0;
 	NSUInteger drawn = 0;
 	NSPoint last = NSZeroPoint;
+	NSPoint segStart = NSZeroPoint;
+	CGFloat baseline = yUp ? NSMinY(rect) + 0.5 : NSMaxY(rect) - 0.5;
 	NSUInteger n = hist.count;
 	for (NSUInteger i = 0; i < n; i++) {
 		id v = hist[i];
 		if (![v isKindOfClass:[NSNumber class]]) {
+			if (pen && seg >= 2 && area != nil && last.x - segStart.x >= 8) {
+				closeArea(area, last, baseline);
+			}
 			pen = NO;
+			seg = 0;
 			continue;
 		}
 		double d = [v doubleValue];
@@ -92,18 +108,32 @@ static void strokeSeries(NSArray *hist, NSRect rect, NSColor *color, double maxv
 				: NSMaxY(rect) - (d / maxv) * NSHeight(rect);
 		last = NSMakePoint(x, y);
 		drawn++;
+		seg++;
 		if (!pen) {
-			[path moveToPoint:last];
+			segStart = last;
+			[stroke moveToPoint:last];
+			if (area != nil) {
+				[area moveToPoint:NSMakePoint(x, baseline)];
+				[area lineToPoint:last];
+			}
 			pen = YES;
 		} else {
-			[path lineToPoint:last];
+			[stroke lineToPoint:last];
+			[area lineToPoint:last];
 		}
 	}
+	if (pen && seg >= 2 && area != nil && last.x - segStart.x >= 8) {
+		closeArea(area, last, baseline);
+	}
+	if (area != nil) {
+		[[color colorWithAlphaComponent:fillAlpha] setFill];
+		[area fill];
+	}
 	[color setStroke];
-	[path stroke];
+	[stroke stroke];
 	if (drawn == 1) {
 		[color setFill];
-		[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(last.x - 1.25, last.y - 1.25, 2.5, 2.5)] fill];
+		[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(last.x - 1.1, last.y - 1.1, 2.2, 2.2)] fill];
 	}
 }
 
@@ -130,22 +160,28 @@ static NSString *arrow(NSString *prefix, NSString *value) {
 
 static CGFloat colX(int i) { return kPad + i * (kCol + kGap); }
 
+static void drawTrack(NSRect rect, BOOL dark) {
+	NSColor *c = dark ? [NSColor colorWithWhite:1 alpha:0.07] : [NSColor colorWithWhite:0 alpha:0.05];
+	[c setFill];
+	[[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
+}
+
 static CGFloat panelHeight(NSDictionary *model) {
 	NSString *state = model[@"state"];
-	CGFloat h = kPad + kTitle + kAfterTitle + kButton + kPad + 8;
+	CGFloat h = kPad + kHeader + kBeforeButtons + kButton + kPad;
 	if (![state isEqualToString:@"running"]) {
 		return h;
 	}
-	h += kAgg + 8;
+	h += kAfterHeader + kAgg + 6;
 	NSArray *rows = model[@"rows"];
 	NSUInteger n = [rows isKindOfClass:[NSArray class]] ? rows.count : 0;
 	if (n == 0) {
-		h += 22;
+		h += 20;
 	} else {
 		h += n * kRow;
 	}
 	if ([model[@"more"] integerValue] > 0) {
-		h += 18;
+		h += 16;
 	}
 	return h;
 }
@@ -169,18 +205,24 @@ static CGFloat panelHeight(NSDictionary *model) {
 	}
 	self.actionButton = [[NSButton alloc] initWithFrame:NSZeroRect];
 	self.actionButton.bezelStyle = NSBezelStyleRounded;
+	self.actionButton.controlSize = NSControlSizeSmall;
 	self.actionButton.target = self;
 	self.actionButton.action = @selector(startStop:);
-	self.actionButton.font = [NSFont systemFontOfSize:13];
+	self.actionButton.font = [NSFont systemFontOfSize:12];
 	[self addSubview:self.actionButton];
 
 	self.quitButton = [[NSButton alloc] initWithFrame:NSZeroRect];
 	self.quitButton.bezelStyle = NSBezelStyleRounded;
+	self.quitButton.controlSize = NSControlSizeSmall;
 	self.quitButton.title = @"Quit Menu";
 	self.quitButton.target = self;
 	self.quitButton.action = @selector(quit:);
-	self.quitButton.font = [NSFont systemFontOfSize:13];
+	self.quitButton.font = [NSFont systemFontOfSize:12];
 	[self addSubview:self.quitButton];
+	self.wantsLayer = YES;
+	self.layer.cornerRadius = 12;
+	self.layer.masksToBounds = YES;
+	self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
 	return self;
 }
 
@@ -196,8 +238,8 @@ static CGFloat panelHeight(NSDictionary *model) {
 	NSString *state = self.model[@"state"];
 	BOOL stop = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
 	self.actionButton.title = stop ? @"Stop Engine" : @"Start Engine";
-	CGFloat bw = 124;
-	CGFloat qw = 108;
+	CGFloat bw = 112;
+	CGFloat qw = 96;
 	CGFloat by = h - kPad - kButton;
 	self.actionButton.frame = NSMakeRect(kPad, by, bw, kButton);
 	self.quitButton.frame = NSMakeRect(kWidth - kPad - qw, by, qw, kButton);
@@ -215,26 +257,49 @@ static CGFloat panelHeight(NSDictionary *model) {
 
 - (void)quit:(id)sender { ashoreOnQuit(); }
 
-- (void)viewDidChangeEffectiveAppearance { [self setNeedsDisplay:YES]; }
+- (void)viewDidChangeEffectiveAppearance {
+	self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+	[self setNeedsDisplay:YES];
+}
 
 - (void)drawRect:(NSRect)dirty {
 	[[NSColor windowBackgroundColor] setFill];
 	NSRectFill(self.bounds);
 	NSString *state = self.model[@"state"] ?: @"stopped";
-	NSString *title = @"Stopped";
-	if ([state isEqualToString:@"running"]) {
-		title = @"Running";
-	} else if ([state isEqualToString:@"starting"]) {
-		title = @"Starting";
-	}
-	drawText(title, NSMakeRect(kPad, kPad, kWidth - 2 * kPad, kTitle),
-		 [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold], NSColor.labelColor,
-		 NSTextAlignmentLeft);
+	[self drawHeader:state];
+	CGFloat ruleY = self.bounds.size.height - kPad - kButton - 8;
+	[[NSColor separatorColor] setStroke];
+	NSBezierPath *rule = [NSBezierPath bezierPath];
+	rule.lineWidth = 1;
+	[rule moveToPoint:NSMakePoint(kPad, ruleY)];
+	[rule lineToPoint:NSMakePoint(kWidth - kPad, ruleY)];
+	[rule stroke];
 	if (![state isEqualToString:@"running"]) {
 		return;
 	}
-	[self drawAggregateAtY:kPad + kTitle + kAfterTitle];
-	[self drawRowsAtY:kPad + kTitle + kAfterTitle + kAgg + 8];
+	CGFloat top = kPad + kHeader + kAfterHeader;
+	[self drawAggregateAtY:top];
+	[self drawRowsAtY:top + kAgg + 8];
+}
+
+- (void)drawHeader:(NSString *)state {
+	NSString *word = @"Stopped";
+	NSColor *dot = NSColor.tertiaryLabelColor;
+	if ([state isEqualToString:@"running"]) {
+		word = @"Running";
+		dot = memColor([self dark]);
+	} else if ([state isEqualToString:@"starting"]) {
+		word = @"Starting";
+		dot = txColor([self dark]);
+	}
+	NSRect mark = NSMakeRect(kPad, kPad + 5, 7, 7);
+	[dot setFill];
+	[[NSBezierPath bezierPathWithOvalInRect:mark] fill];
+	drawText(@"Ashore", NSMakeRect(kPad + 14, kPad, 120, kHeader),
+		 [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor,
+		 NSTextAlignmentLeft);
+	drawText(word, NSMakeRect(kWidth - kPad - 90, kPad, 90, kHeader),
+		 [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor, NSTextAlignmentRight);
 }
 
 - (BOOL)dark { return isDark(self.effectiveAppearance); }
@@ -247,6 +312,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 	BOOL dark = [self dark];
 	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
 	NSFont *label = [NSFont systemFontOfSize:11];
+	CGFloat fill = dark ? 0.30 : 0.16;
 	NSArray *specs = @[
 		@{@"a": total[@"cpu"] ?: @"—", @"b": @"", @"label": @"CPU", @"h1": total[@"cpuH"] ?: @[], @"c1": cpuColor(dark)},
 		@{@"a": total[@"mem"] ?: @"—", @"b": @"", @"label": @"Memory", @"h1": total[@"memH"] ?: @[], @"c1": memColor(dark)},
@@ -260,14 +326,21 @@ static CGFloat panelHeight(NSDictionary *model) {
 			@"c2": txColor(dark)
 		},
 	];
-	CGFloat chartY = y + kValue * 2 + kLabel + 4;
+	CGFloat chartY = y + kValue * 2 + kLabel + 6;
+	CGFloat labelY = chartY - kLabel - 2;
 	for (NSUInteger i = 0; i < specs.count; i++) {
 		NSDictionary *spec = specs[i];
 		CGFloat x = colX((int)i);
-		drawText(spec[@"a"], NSMakeRect(x, y, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentLeft);
-		drawText(spec[@"b"], NSMakeRect(x, y + kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentLeft);
-		drawText(spec[@"label"], NSMakeRect(x, y + kValue * 2, kCol, kLabel), label, NSColor.secondaryLabelColor, NSTextAlignmentLeft);
-		NSRect chart = NSMakeRect(x, chartY, kCol, kChart);
+		BOOL pair = [spec[@"b"] length] > 0;
+		CGFloat ay = pair ? labelY - 2 * kValue : labelY - kValue;
+		drawText(spec[@"a"], NSMakeRect(x, ay, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+		if (pair) {
+			drawText(spec[@"b"], NSMakeRect(x, labelY - kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+		}
+		drawText(spec[@"label"], NSMakeRect(x, labelY, kCol, kLabel), label, NSColor.secondaryLabelColor, NSTextAlignmentRight);
+		NSRect track = NSMakeRect(x, chartY, kCol, kChart);
+		drawTrack(track, dark);
+		NSRect chart = NSInsetRect(track, 1, 4);
 		NSArray *h1 = spec[@"h1"];
 		NSArray *h2 = spec[@"h2"];
 		double maxv = arrayMax(h1);
@@ -276,20 +349,15 @@ static CGFloat panelHeight(NSDictionary *model) {
 			maxv = max2;
 		}
 		maxv = chartMax(maxv);
-		[[NSColor separatorColor] setStroke];
-		NSBezierPath *base = [NSBezierPath bezierPath];
-		base.lineWidth = 1;
-		[base moveToPoint:NSMakePoint(NSMinX(chart), NSMaxY(chart) - 0.5)];
-		[base lineToPoint:NSMakePoint(NSMaxX(chart), NSMaxY(chart) - 0.5)];
-		[base stroke];
-		strokeSeries(h1, chart, spec[@"c1"], maxv, NO);
+		drawSeries(h1, chart, spec[@"c1"], maxv, NO, fill, 1.35);
 		if (h2 != nil) {
-			strokeSeries(h2, chart, spec[@"c2"], maxv, NO);
+			drawSeries(h2, chart, spec[@"c2"], maxv, NO, 0, 1.15);
 		}
 	}
-	CGFloat axisY = chartY + kChart + 2;
-	drawText(@"5m", NSMakeRect(kPad, axisY, 40, kAxis), label, NSColor.tertiaryLabelColor, NSTextAlignmentLeft);
-	drawText(@"now", NSMakeRect(kWidth - kPad - 40, axisY, 40, kAxis), label, NSColor.tertiaryLabelColor, NSTextAlignmentRight);
+	NSFont *axis = [NSFont systemFontOfSize:10];
+	CGFloat axisY = chartY + kChart + 3;
+	drawText(@"5m", NSMakeRect(kPad, axisY, 36, kAxis), axis, NSColor.tertiaryLabelColor, NSTextAlignmentLeft);
+	drawText(@"now", NSMakeRect(kWidth - kPad - 36, axisY, 36, kAxis), axis, NSColor.tertiaryLabelColor, NSTextAlignmentRight);
 }
 
 - (void)drawRowsAtY:(CGFloat)y {
@@ -300,8 +368,9 @@ static CGFloat panelHeight(NSDictionary *model) {
 		return;
 	}
 	BOOL dark = [self dark];
-	NSFont *name = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+	CGFloat fill = dark ? 0.30 : 0.16;
+	NSFont *name = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
 	for (NSUInteger i = 0; i < rows.count; i++) {
 		NSDictionary *row = rows[i];
 		if (![row isKindOfClass:[NSDictionary class]]) {
@@ -312,21 +381,26 @@ static CGFloat panelHeight(NSDictionary *model) {
 		NSArray *vals = @[ row[@"cpu"] ?: @"—", row[@"mem"] ?: @"—", arrow(@"↓ ", row[@"rx"]) ];
 		NSArray *hists = @[ row[@"cpuH"] ?: @[], row[@"memH"] ?: @[], row[@"rxH"] ?: @[] ];
 		NSArray *colors = @[ cpuColor(dark), memColor(dark), rxColor(dark) ];
-		CGFloat vy = top + kRowName;
-		CGFloat cy = vy + kRowValues + 4;
+		CGFloat cy = top + kRowName + kRowValues;
 		for (NSUInteger c = 0; c < 3; c++) {
 			CGFloat x = colX((int)c);
 			NSString *second = @"";
 			NSArray *h2 = nil;
 			NSColor *c2 = nil;
-			if (c == 2) {
+			BOOL pair = c == 2;
+			if (pair) {
 				second = arrow(@"↑ ", row[@"tx"]);
 				h2 = row[@"txH"];
 				c2 = txColor(dark);
 			}
-			drawText(vals[c], NSMakeRect(x, vy, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentLeft);
-			drawText(second, NSMakeRect(x, vy + kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentLeft);
-			NSRect chart = NSMakeRect(x, cy, kCol, kRowChart);
+			CGFloat ay = pair ? cy - 2 * kValue : cy - kValue;
+			drawText(vals[c], NSMakeRect(x, ay, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+			if (pair) {
+				drawText(second, NSMakeRect(x, cy - kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+			}
+			NSRect track = NSMakeRect(x, cy, kCol, kRowChart);
+			drawTrack(track, dark);
+			NSRect chart = NSInsetRect(track, 1, 3);
 			NSArray *h1 = hists[c];
 			double maxv = arrayMax(h1);
 			double max2 = arrayMax(h2);
@@ -334,9 +408,9 @@ static CGFloat panelHeight(NSDictionary *model) {
 				maxv = max2;
 			}
 			maxv = chartMax(maxv);
-			strokeSeries(h1, chart, colors[c], maxv, NO);
+			drawSeries(h1, chart, colors[c], maxv, NO, fill, 1.15);
 			if (h2 != nil) {
-				strokeSeries(h2, chart, c2, maxv, NO);
+				drawSeries(h2, chart, c2, maxv, NO, 0, 1.05);
 			}
 		}
 	}
@@ -350,24 +424,28 @@ static CGFloat panelHeight(NSDictionary *model) {
 }
 
 - (NSImage *)barImage {
-	CGFloat group = 14 + 3 + 64;
-	CGFloat width = 3 * group + 2 * 10;
-	CGFloat height = 18;
 	NSDictionary *total = self.model[@"total"];
 	NSString *state = self.model[@"state"];
 	BOOL live = [state isEqualToString:@"running"];
+	CGFloat letter = 8;
+	CGFloat chartW = live ? 16 : 0;
+	CGFloat inner = live ? 1 : 0;
+	CGFloat gap = 5;
+	CGFloat group = letter + inner + chartW;
+	CGFloat width = 3 * group + 2 * gap;
+	CGFloat height = 15;
 	NSImage *image = [NSImage imageWithSize:NSMakeSize(width, height) flipped:NO drawingHandler:^BOOL(NSRect dst) {
 		NSArray *hists = @[ total[@"cpuH"] ?: @[], total[@"memH"] ?: @[], total[@"rxH"] ?: @[] ];
 		NSArray *letters = @[ @"C", @"M", @"N" ];
-		NSFont *font = [NSFont systemFontOfSize:9 weight:NSFontWeightSemibold];
-		NSColor *ink = [NSColor colorWithWhite:0 alpha:live ? 1 : 0.35];
+		NSFont *font = [NSFont systemFontOfSize:9 weight:NSFontWeightMedium];
+		NSColor *ink = [NSColor colorWithWhite:0 alpha:live ? 0.9 : 0.35];
 		for (NSUInteger i = 0; i < 3; i++) {
-			CGFloat x = i * (group + 10);
-			drawText(letters[i], NSMakeRect(x, 3, 14, 12), font, ink, NSTextAlignmentLeft);
+			CGFloat x = i * (group + gap);
+			drawText(letters[i], NSMakeRect(x, 2, letter, 12), font, ink, NSTextAlignmentLeft);
 			if (!live) {
 				continue;
 			}
-			NSRect chart = NSMakeRect(x + 16, 2, 64, 14);
+			NSRect chart = NSMakeRect(x + letter + inner, 2, chartW, 11);
 			double maxv = arrayMax(hists[i]);
 			if (i == 2) {
 				double tx = arrayMax(total[@"txH"]);
@@ -376,9 +454,9 @@ static CGFloat panelHeight(NSDictionary *model) {
 				}
 			}
 			maxv = chartMax(maxv);
-			strokeSeries(hists[i], chart, ink, maxv, YES);
+			drawSeries(hists[i], chart, ink, maxv, YES, 0, 1);
 			if (i == 2) {
-				strokeSeries(total[@"txH"], chart, [NSColor colorWithWhite:0 alpha:0.45], maxv, YES);
+				drawSeries(total[@"txH"], chart, [NSColor colorWithWhite:0 alpha:0.4], maxv, YES, 0, 1);
 			}
 		}
 		return YES;
@@ -391,11 +469,86 @@ static CGFloat panelHeight(NSDictionary *model) {
 
 static AshorePanel *gPanel;
 static NSStatusItem *gItem;
-static NSPopover *gPopover;
+static NSPanel *gWindow;
+static id gLocalMonitor;
+static id gGlobalMonitor;
 
 static void ensureApp(void) {
 	[NSApplication sharedApplication];
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+}
+
+static void closePanel(void) {
+	[gWindow orderOut:nil];
+	gItem.button.highlighted = NO;
+	if (gLocalMonitor != nil) {
+		[NSEvent removeMonitor:gLocalMonitor];
+		gLocalMonitor = nil;
+	}
+	if (gGlobalMonitor != nil) {
+		[NSEvent removeMonitor:gGlobalMonitor];
+		gGlobalMonitor = nil;
+	}
+}
+
+static void placeWindow(void) {
+	NSRect button = [gItem.button.window convertRectToScreen:[gItem.button convertRect:gItem.button.bounds toView:nil]];
+	NSSize size = gPanel.frame.size;
+	CGFloat x = NSMidX(button) - size.width / 2;
+	CGFloat y = NSMinY(button) - size.height - 6;
+	NSScreen *screen = gItem.button.window.screen ?: [NSScreen mainScreen];
+	NSRect vis = screen.visibleFrame;
+	if (x < NSMinX(vis) + 4) {
+		x = NSMinX(vis) + 4;
+	}
+	if (x + size.width > NSMaxX(vis) - 4) {
+		x = NSMaxX(vis) - 4 - size.width;
+	}
+	if (y < NSMinY(vis) + 4) {
+		y = NSMinY(vis) + 4;
+	}
+	[gWindow setFrame:NSMakeRect(x, y, size.width, size.height) display:YES];
+	[gWindow invalidateShadow];
+}
+
+static void watchOutsideClicks(void) {
+	gLocalMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+							      handler:^NSEvent *(NSEvent *event) {
+								if (event.window == gWindow || event.window == gItem.button.window) {
+									return event;
+								}
+								closePanel();
+								return event;
+							      }];
+	gGlobalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+								 handler:^(NSEvent *event) {
+								   closePanel();
+								 }];
+}
+
+static void showPanel(void) {
+	if (gWindow == nil) {
+		gWindow = [[NSPanel alloc] initWithContentRect:gPanel.frame
+						       styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+							 backing:NSBackingStoreBuffered
+							   defer:NO];
+		gWindow.level = NSPopUpMenuWindowLevel;
+		gWindow.opaque = NO;
+		gWindow.backgroundColor = NSColor.clearColor;
+		gWindow.hasShadow = YES;
+		gWindow.movable = NO;
+		gWindow.hidesOnDeactivate = NO;
+		gWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
+		gWindow.contentView = gPanel;
+	}
+	placeWindow();
+	gItem.button.highlighted = YES;
+	[gWindow orderFrontRegardless];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (gWindow.visible && gLocalMonitor == nil) {
+			watchOutsideClicks();
+		}
+	});
 }
 
 static void applyOnMain(NSString *json) {
@@ -403,8 +556,8 @@ static void applyOnMain(NSString *json) {
 		gPanel = [[AshorePanel alloc] initWithFrame:NSMakeRect(0, 0, kWidth, 80)];
 	}
 	[gPanel applyJSONString:json];
-	if (gPopover != nil) {
-		gPopover.contentSize = gPanel.frame.size;
+	if (gWindow.visible) {
+		placeWindow();
 	}
 	if (gItem != nil) {
 		gItem.button.image = [gPanel barImage];
@@ -417,14 +570,11 @@ static void applyOnMain(NSString *json) {
 
 @implementation AshoreToggle
 - (void)toggle:(id)sender {
-	if (gPopover.shown) {
-		[gPopover close];
-		gItem.button.highlighted = NO;
+	if (gWindow.visible) {
+		closePanel();
 		return;
 	}
-	gItem.button.highlighted = YES;
-	NSRect bounds = gItem.button.bounds;
-	[gPopover showRelativeToRect:bounds ofView:gItem.button preferredEdge:NSRectEdgeMinY];
+	showPanel();
 }
 @end
 
@@ -442,20 +592,6 @@ void AshoreMenuInit(void) {
 	gToggle = [[AshoreToggle alloc] init];
 	gItem.button.target = gToggle;
 	gItem.button.action = @selector(toggle:);
-
-	gPopover = [[NSPopover alloc] init];
-	gPopover.behavior = NSPopoverBehaviorTransient;
-	gPopover.animates = YES;
-	NSViewController *vc = [[NSViewController alloc] init];
-	vc.view = gPanel;
-	gPopover.contentViewController = vc;
-	gPopover.contentSize = gPanel.frame.size;
-	[[NSNotificationCenter defaultCenter] addObserverForName:NSPopoverDidCloseNotification
-							  object:gPopover
-							   queue:nil
-						      usingBlock:^(NSNotification *note) {
-							gItem.button.highlighted = NO;
-						      }];
 }
 
 void AshoreMenuRun(void) { [NSApp run]; }
