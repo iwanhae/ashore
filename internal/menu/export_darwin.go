@@ -6,6 +6,7 @@ package menu
 #cgo CFLAGS: -fobjc-arc
 #cgo LDFLAGS: -framework Cocoa
 #include "panel.h"
+#include <stdlib.h>
 */
 import "C"
 
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unsafe"
 
 	"ashore/internal/config"
 	"ashore/internal/dockerctx"
@@ -72,4 +74,76 @@ func ashoreOnRestart() {
 //export ashoreOnQuit
 func ashoreOnQuit() {
 	app.lifecycle.Quit(app.stateDir())
+}
+
+func openPathInWorkspace(path string) {
+	cstr := C.CString(path)
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuOpenPath(cstr)
+}
+
+func revealPathInWorkspace(path string) {
+	cstr := C.CString(path)
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuRevealPath(cstr)
+}
+
+func copyStringToPasteboard(text string) {
+	cstr := C.CString(text)
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuCopyString(cstr)
+}
+
+//export ashoreOnOpenEngineLog
+func ashoreOnOpenEngineLog() {
+	dir := app.stateDir()
+	go func() {
+		path, revealOnly := openEngineLogPath(dir)
+		if path == "" {
+			return
+		}
+		if revealOnly {
+			revealPathInWorkspace(path)
+			return
+		}
+		openPathInWorkspace(path)
+	}()
+}
+
+//export ashoreOnOpenConfig
+func ashoreOnOpenConfig() {
+	dir := app.stateDir()
+	go func() {
+		path, err := ensureConfigFilePath(dir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ashore: open config: %v\n", err)
+			return
+		}
+		openPathInWorkspace(path)
+	}()
+}
+
+//export ashoreOnRevealStateFolder
+func ashoreOnRevealStateFolder() {
+	dir := app.stateDir()
+	go func() {
+		path := stateFolderPath(dir)
+		if path == "" {
+			return
+		}
+		revealPathInWorkspace(path)
+	}()
+}
+
+//export ashoreOnCopyDockerHost
+func ashoreOnCopyDockerHost() {
+	dir := app.stateDir()
+	go func() {
+		val, err := dockerHostValue(dir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ashore: copy DOCKER_HOST: %v\n", err)
+			return
+		}
+		copyStringToPasteboard(val)
+	}()
 }

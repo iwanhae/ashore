@@ -5,6 +5,9 @@ void AshoreMenuInit(void);
 void AshoreMenuRun(void);
 void AshoreMenuStop(void);
 void AshoreMenuApply(const char *json);
+void AshoreMenuOpenPath(const char *path);
+void AshoreMenuRevealPath(const char *path);
+void AshoreMenuCopyString(const char *text);
 
 // Previews write PNGs of the panel and the menu-bar image. dark is 0 or 1.
 int AshoreMenuRenderPNG(const char *json, const char *path, int dark);
@@ -14,3 +17,7 @@ extern void ashoreOnStart(void);
 extern void ashoreOnStop(void);
 extern void ashoreOnRestart(void);
 extern void ashoreOnQuit(void);
+extern void ashoreOnOpenEngineLog(void);
+extern void ashoreOnOpenConfig(void);
+extern void ashoreOnRevealStateFolder(void);
+extern void ashoreOnCopyDockerHost(void);
