@@ -111,6 +111,62 @@ func jsonResponse(status int, body string) *http.Response {
 	}
 }
 
+func assertListQuery(t *testing.T, r *http.Request) {
+	t.Helper()
+	if r.URL.Query().Has("all") || r.URL.RawQuery != "" {
+		t.Errorf("list request query = %q, want empty (no all parameter)", r.URL.RawQuery)
+	}
+}
+
+func assertStatsQuery(t *testing.T, r *http.Request) {
+	t.Helper()
+	q := r.URL.Query()
+	if q.Get("stream") != "0" || q.Get("one-shot") != "1" {
+		t.Errorf("stats request %s query = %q, want stream=0 and one-shot=1", r.URL.Path, r.URL.RawQuery)
+	}
+}
+
+func TestPollQueryParameters(t *testing.T) {
+	var listCalls, statsCalls atomic.Int32
+	c := &Client{
+		http: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/containers/json":
+					listCalls.Add(1)
+					assertListQuery(t, r)
+					return jsonResponse(http.StatusOK, `[
+						{"Id":"abc","Names":["/web"],"State":"running"},
+						{"Id":"old","Names":["/old"],"State":"exited"}
+					]`), nil
+				case "/containers/abc/stats":
+					statsCalls.Add(1)
+					assertStatsQuery(t, r)
+					return jsonResponse(http.StatusOK, `{
+						"cpu_stats":{"cpu_usage":{"total_usage":10},"system_cpu_usage":50,"online_cpus":2},
+						"memory_stats":{"usage":4096,"stats":{"inactive_file":1024}},
+						"networks":{"eth0":{"rx_bytes":12,"tx_bytes":34}}
+					}`), nil
+				default:
+					t.Errorf("unexpected request: %s?%s", r.URL.Path, r.URL.RawQuery)
+					return jsonResponse(http.StatusNotFound, "not found"), nil
+				}
+			}),
+		},
+	}
+
+	got, err := c.Poll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listCalls.Load() != 1 || statsCalls.Load() != 1 {
+		t.Fatalf("calls: list=%d stats=%d, want 1 and 1", listCalls.Load(), statsCalls.Load())
+	}
+	if len(got) != 1 || got[0].Missing || got[0].ID != "abc" || got[0].Name != "web" || got[0].Mem != 3072 {
+		t.Fatalf("got = %+v, want single running sample for abc", got)
+	}
+}
+
 func TestPollPreservesPortsWhenStatsFailOrCanceled(t *testing.T) {
 	t.Run("stats error", func(t *testing.T) {
 		c := &Client{
@@ -118,6 +174,7 @@ func TestPollPreservesPortsWhenStatsFailOrCanceled(t *testing.T) {
 				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					switch r.URL.Path {
 					case "/containers/json":
+						assertListQuery(t, r)
 						return jsonResponse(http.StatusOK, `[{
 							"Id":"abc","Names":["/web"],"State":"running",
 							"Ports":[
@@ -127,6 +184,7 @@ func TestPollPreservesPortsWhenStatsFailOrCanceled(t *testing.T) {
 							]
 						}]`), nil
 					case "/containers/abc/stats":
+						assertStatsQuery(t, r)
 						return jsonResponse(http.StatusInternalServerError, "boom"), nil
 					default:
 						return jsonResponse(http.StatusNotFound, "not found"), nil
@@ -162,8 +220,10 @@ func TestPollPreservesPortsWhenStatsFailOrCanceled(t *testing.T) {
 			http: &http.Client{
 				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					if r.URL.Path == "/containers/json" {
+						assertListQuery(t, r)
 						return jsonResponse(http.StatusOK, listJSON), nil
 					}
+					assertStatsQuery(t, r)
 					if inFlight.Add(1) == maxParallel {
 						cancel()
 					}
@@ -213,6 +273,7 @@ func TestPollReadsRunningContainers(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/containers/json":
+			assertListQuery(t, r)
 			_, _ = w.Write([]byte(`[
 				{"Id":"abc","Names":["/web"],"State":"running",
 				 "Ports":[
@@ -225,6 +286,7 @@ func TestPollReadsRunningContainers(t *testing.T) {
 				{"Id":"old","Names":["/old"],"State":"exited"}
 			]`))
 		case r.URL.Path == "/containers/abc/stats":
+			assertStatsQuery(t, r)
 			_, _ = w.Write([]byte(`{
 				"cpu_stats":{"cpu_usage":{"total_usage":10},"system_cpu_usage":50,"online_cpus":4},
 				"memory_stats":{"usage":5000,"stats":{"inactive_file":1000}},
@@ -259,8 +321,8 @@ func TestPollReadsRunningContainers(t *testing.T) {
 	}
 }
 
-// The daemon needs about two seconds for one stats sample, so Poll must
-// fetch containers in parallel to stay inside the menu poll budget.
+// Poll fetches container stats in parallel to stay inside the menu poll budget
+// even when many containers are running or daemon responses are slow.
 func TestPollFetchesStatsInParallel(t *testing.T) {
 	sock := filepath.Join("/tmp", fmt.Sprintf("ashore-parallel-%d.sock", os.Getpid()))
 	_ = os.Remove(sock)
@@ -283,8 +345,10 @@ func TestPollFetchesStatsInParallel(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/containers/json":
+			assertListQuery(t, r)
 			_, _ = w.Write([]byte("[" + strings.Join(listed, ",") + "]"))
 		case strings.HasSuffix(r.URL.Path, "/stats"):
+			assertStatsQuery(t, r)
 			time.Sleep(500 * time.Millisecond)
 			_, _ = w.Write([]byte(`{"cpu_stats":{"cpu_usage":{"total_usage":10},"system_cpu_usage":50,"online_cpus":1},"memory_stats":{"usage":100}}`))
 		default:

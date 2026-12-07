@@ -95,7 +95,7 @@ func takeSample(stateDir string, st *series.State, client **series.Client, socke
 		*client = series.NewClient(cfg.Socket)
 		*socket = cfg.Socket
 	}
-	// Parallel stats fetches need a few seconds; this bounds the whole poll.
+	// Bound the entire poll (container listing plus parallel stats fetches).
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	samples, err := (*client).Poll(ctx)

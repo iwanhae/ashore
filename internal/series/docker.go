@@ -69,13 +69,15 @@ type statsBody struct {
 // maxParallel bounds the concurrent stats requests in one poll.
 const maxParallel = 8
 
-// statsTimeout bounds one stats request. The daemon needs about two seconds
-// to produce a one-shot sample, so the budget must stay above that.
+// statsTimeout bounds one stats request. With one-shot=1 the daemon skips its
+// 1-second precpu_stats wait (State.Observe computes deltas from previous
+// polls), but the budget stays generous so slow daemon responses still succeed.
 const statsTimeout = 4 * time.Second
 
 // Poll lists running containers and reads one stats sample for each.
-// Requests run in parallel because one sample takes about two seconds on
-// the sandbox daemon; a sequential poll would leave later rows without data.
+// Stats requests use stream=0&one-shot=1 to skip the daemon's 1-second
+// precpu_stats wait (State.Observe computes deltas from previous polls) and
+// run in parallel to keep polls fast when many containers are running.
 func (c *Client) Poll(ctx context.Context) ([]Sample, error) {
 	refs, err := c.list(ctx)
 	if err != nil {
@@ -117,7 +119,7 @@ type ref struct {
 
 func (c *Client) list(ctx context.Context) ([]ref, error) {
 	var body []listed
-	if err := c.get(ctx, "/containers/json?all=1", &body); err != nil {
+	if err := c.get(ctx, "/containers/json", &body); err != nil {
 		return nil, err
 	}
 	out := make([]ref, 0, len(body))
@@ -156,7 +158,7 @@ func publicPorts(raw []portMap) []uint16 {
 
 func (c *Client) stats(ctx context.Context, id, name string) (Sample, error) {
 	var body statsBody
-	if err := c.get(ctx, "/containers/"+id+"/stats?stream=0", &body); err != nil {
+	if err := c.get(ctx, "/containers/"+id+"/stats?stream=0&one-shot=1", &body); err != nil {
 		return Sample{}, err
 	}
 	sm := Sample{
