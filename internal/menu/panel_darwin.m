@@ -265,7 +265,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 }
 // AshoreRowsView draws every container row inside the scroll area.
 @interface AshoreRowsView : NSView
-@property(retain) NSArray *rows;
+@property(strong) NSArray *rows;
 @end
 
 @implementation AshoreRowsView
@@ -389,7 +389,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 // AshoreChromeView draws the header, the status dot, and the aggregate charts.
 // It sits on the material above the scrolled rows.
 @interface AshoreChromeView : NSView
-@property(retain) NSDictionary *model;
+@property(strong) NSDictionary *model;
 @end
 
 @implementation AshoreChromeView
@@ -498,12 +498,12 @@ static CGFloat panelHeight(NSDictionary *model) {
 @end
 
 @interface AshorePanel : NSView
-@property(retain) NSDictionary *model;
-@property(retain) NSGlassEffectView *material;
-@property(retain) AshoreFlippedView *inner;
-@property(retain) AshoreChromeView *chrome;
-@property(retain) NSScrollView *scroll;
-@property(retain) AshoreRowsView *rowsView;
+@property(strong) NSDictionary *model;
+@property(strong) NSGlassEffectView *material;
+@property(strong) AshoreFlippedView *inner;
+@property(strong) AshoreChromeView *chrome;
+@property(strong) NSScrollView *scroll;
+@property(strong) AshoreRowsView *rowsView;
 - (void)applyJSONString:(NSString *)json;
 - (NSImage *)barImage;
 @end
@@ -548,7 +548,13 @@ static CGFloat panelHeight(NSDictionary *model) {
 }
 
 - (void)applyJSONString:(NSString *)json {
+	if (json == nil) {
+		return;
+	}
 	NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+	if (data == nil) {
+		return;
+	}
 	id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
 	if (![obj isKindOfClass:[NSDictionary class]]) {
 		return;
@@ -591,6 +597,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 	NSString *state = self.model[@"state"] ?: @"stopped";
 	BOOL live = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
 	NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+		(void)dst;
 		drawAshoreMark(NSMakeRect(0, 0, 18, 18), live);
 		return YES;
 	}];
@@ -605,6 +612,7 @@ static NSStatusItem *gItem;
 static NSPanel *gWindow;
 static id gLocalMonitor;
 static id gGlobalMonitor;
+static id gRightClickMonitor;
 
 static void ensureApp(void) {
 	[NSApplication sharedApplication];
@@ -625,6 +633,9 @@ static void closePanel(void) {
 }
 
 static void placeWindow(void) {
+	if (gItem == nil || gItem.button == nil || gItem.button.window == nil || gPanel == nil || gWindow == nil) {
+		return;
+	}
 	NSRect button = [gItem.button.window convertRectToScreen:[gItem.button convertRect:gItem.button.bounds toView:nil]];
 	NSSize size = gPanel.frame.size;
 	CGFloat x = NSMidX(button) - size.width / 2;
@@ -645,6 +656,14 @@ static void placeWindow(void) {
 }
 
 static void watchOutsideClicks(void) {
+	if (gLocalMonitor != nil) {
+		[NSEvent removeMonitor:gLocalMonitor];
+		gLocalMonitor = nil;
+	}
+	if (gGlobalMonitor != nil) {
+		[NSEvent removeMonitor:gGlobalMonitor];
+		gGlobalMonitor = nil;
+	}
 	gLocalMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
 							      handler:^NSEvent *(NSEvent *event) {
 								if (event.window == gWindow || event.window == gItem.button.window) {
@@ -655,6 +674,7 @@ static void watchOutsideClicks(void) {
 							      }];
 	gGlobalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
 								 handler:^(NSEvent *event) {
+								   (void)event;
 								   closePanel();
 								 }];
 }
@@ -721,6 +741,9 @@ static AshoreToggle *gToggle;
 // engine actions on right click.
 static void showContextMenu(void) {
 	closePanel();
+	if (gItem == nil || gItem.button == nil) {
+		return;
+	}
 	NSString *state = gPanel.model[@"state"] ?: @"stopped";
 	BOOL running = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
 	NSMenu *menu = [[NSMenu alloc] init];
@@ -746,8 +769,12 @@ static void showContextMenu(void) {
 }
 
 static void watchStatusItemRightClicks(void) {
-	[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseUp
-					      handler:^NSEvent *(NSEvent *event) {
+	if (gRightClickMonitor != nil) {
+		[NSEvent removeMonitor:gRightClickMonitor];
+		gRightClickMonitor = nil;
+	}
+	gRightClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseUp
+								   handler:^NSEvent *(NSEvent *event) {
 			if (event.window == gItem.button.window) {
 				NSRect bounds = [gItem.button convertRect:gItem.button.bounds toView:nil];
 				if (NSPointInRect(event.locationInWindow, bounds)) {
@@ -760,39 +787,49 @@ static void watchStatusItemRightClicks(void) {
 }
 
 void AshoreMenuInit(void) {
-	ensureApp();
-	if (gPanel == nil) {
-		gPanel = [[AshorePanel alloc] initWithFrame:NSMakeRect(0, 0, kWidth, 80)];
+	@autoreleasepool {
+		ensureApp();
+		if (gPanel == nil) {
+			gPanel = [[AshorePanel alloc] initWithFrame:NSMakeRect(0, 0, kWidth, 80)];
+		}
+		gItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+		gItem.button.imagePosition = NSImageOnly;
+		gItem.button.image = [gPanel barImage];
+		gItem.button.toolTip = @"Ashore";
+		gToggle = [[AshoreToggle alloc] init];
+		gItem.button.target = gToggle;
+		gItem.button.action = @selector(toggle:);
+		watchStatusItemRightClicks();
 	}
-	gItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-	gItem.button.imagePosition = NSImageOnly;
-	gItem.button.image = [gPanel barImage];
-	gItem.button.toolTip = @"Ashore";
-	gToggle = [[AshoreToggle alloc] init];
-	gItem.button.target = gToggle;
-	gItem.button.action = @selector(toggle:);
-	watchStatusItemRightClicks();
 }
 
-void AshoreMenuRun(void) { [NSApp run]; }
+void AshoreMenuRun(void) {
+	@autoreleasepool {
+		[NSApp run];
+	}
+}
 
 void AshoreMenuStop(void) {
-	dispatch_async(dispatch_get_main_queue(), ^{
-		[NSApp terminate:nil];
-	});
+	@autoreleasepool {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[NSApp terminate:nil];
+		});
+	}
 }
 
 void AshoreMenuApply(const char *json) {
-	if (json == nil) {
+	if (json == NULL) {
 		return;
 	}
-	NSString *s = [NSString stringWithUTF8String:json];
-	if (s == nil) {
-		return;
+	@autoreleasepool {
+		NSString *s = [NSString stringWithUTF8String:json];
+		if (s == nil) {
+			return;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			applyOnMain(s);
+		});
 	}
-	dispatch_async(dispatch_get_main_queue(), ^{
-		applyOnMain(s);
-	});
 }
 
 static int writePNG(AshorePanel *panel, NSString *path) {
@@ -808,6 +845,7 @@ static int writePNG(AshorePanel *panel, NSString *path) {
 						     styleMask:NSWindowStyleMaskBorderless
 						       backing:NSBackingStoreBuffered
 							 defer:YES];
+	win.releasedWhenClosed = NO;
 	win.appearance = panel.appearance;
 	[win setContentView:panel];
 	[panel layoutSubtreeIfNeeded];
@@ -821,20 +859,36 @@ static int writePNG(AshorePanel *panel, NSString *path) {
 }
 
 int AshoreMenuRenderPNG(const char *json, const char *path, int dark) {
+	if (json == NULL || path == NULL) {
+		return 0;
+	}
 	@autoreleasepool {
+		NSString *jsonStr = [NSString stringWithUTF8String:json];
+		NSString *pathStr = [NSString stringWithUTF8String:path];
+		if (jsonStr == nil || pathStr == nil) {
+			return 0;
+		}
 		ensureApp();
 		AshorePanel *panel = [[AshorePanel alloc] initWithFrame:NSMakeRect(0, 0, kWidth, 80)];
 		panel.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-		[panel applyJSONString:[NSString stringWithUTF8String:json]];
-		return writePNG(panel, [NSString stringWithUTF8String:path]);
+		[panel applyJSONString:jsonStr];
+		return writePNG(panel, pathStr);
 	}
 }
 
 int AshoreMenuRenderBarPNG(const char *json, const char *path) {
+	if (json == NULL || path == NULL) {
+		return 0;
+	}
 	@autoreleasepool {
+		NSString *jsonStr = [NSString stringWithUTF8String:json];
+		NSString *pathStr = [NSString stringWithUTF8String:path];
+		if (jsonStr == nil || pathStr == nil) {
+			return 0;
+		}
 		ensureApp();
 		AshorePanel *panel = [[AshorePanel alloc] initWithFrame:NSZeroRect];
-		[panel applyJSONString:[NSString stringWithUTF8String:json]];
+		[panel applyJSONString:jsonStr];
 		NSImage *image = [panel barImage];
 		NSRect rect = NSMakeRect(0, 0, image.size.width, image.size.height);
 		NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
@@ -847,14 +901,21 @@ int AshoreMenuRenderBarPNG(const char *json, const char *path) {
 									colorSpaceName:NSDeviceRGBColorSpace
 									   bytesPerRow:0
 									  bitsPerPixel:0];
+		if (rep == nil) {
+			return 0;
+		}
 		rep.size = rect.size;
+		NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+		if (ctx == nil) {
+			return 0;
+		}
 		[NSGraphicsContext saveGraphicsState];
-		[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+		[NSGraphicsContext setCurrentContext:ctx];
 		[[NSColor whiteColor] setFill];
 		NSRectFill(rect);
 		[image drawInRect:rect];
 		[NSGraphicsContext restoreGraphicsState];
 		NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-		return [png writeToFile:[NSString stringWithUTF8String:path] atomically:YES] ? 1 : 0;
+		return [png writeToFile:pathStr atomically:YES] ? 1 : 0;
 	}
 }

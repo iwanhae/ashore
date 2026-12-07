@@ -3,6 +3,7 @@
 package menu
 
 /*
+#cgo CFLAGS: -fobjc-arc
 #cgo LDFLAGS: -framework Cocoa
 #include "panel.h"
 */
