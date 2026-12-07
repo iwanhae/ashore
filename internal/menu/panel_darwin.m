@@ -234,8 +234,10 @@ static void drawAshoreMark(NSRect rect, BOOL live) {
 	[surface stroke];
 }
 
-static void drawTrack(NSRect rect) {
-	[NSColor.quaternarySystemFillColor setFill];
+// The track carries a wash of its series color so each column reads as its
+// metric even before the sparkline lands on it.
+static void drawTrack(NSRect rect, NSColor *color, CGFloat alpha) {
+	[[color colorWithAlphaComponent:alpha] setFill];
 	[[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
 }
 
@@ -285,6 +287,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 	}
 	BOOL dark = [self dark];
 	CGFloat fill = dark ? 0.28 : 0.20;
+	CGFloat wash = dark ? 0.18 : 0.12;
 	NSFont *name = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
 	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
 	NSFont *badgeFont = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
@@ -319,12 +322,13 @@ static CGFloat panelHeight(NSDictionary *model) {
 				c2 = txColor();
 			}
 			CGFloat ay = pair ? cy - 2 * kValue : cy - kValue;
-			drawText(vals[c], NSMakeRect(x, ay, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+			drawText(vals[c], NSMakeRect(x, ay, kCol, kValue), value,
+				 pair ? colors[c] : NSColor.labelColor, NSTextAlignmentRight);
 			if (pair) {
-				drawText(second, NSMakeRect(x, cy - kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+				drawText(second, NSMakeRect(x, cy - kValue, kCol, kValue), value, c2, NSTextAlignmentRight);
 			}
 			NSRect track = NSMakeRect(x, cy, kCol, kRowChart);
-			drawTrack(track);
+			drawTrack(track, colors[c], wash);
 			NSRect chart = NSInsetRect(track, 1, 3);
 			NSArray *h1 = hists[c];
 			double maxv = arrayMax(h1);
@@ -333,9 +337,9 @@ static CGFloat panelHeight(NSDictionary *model) {
 				maxv = max2;
 			}
 			maxv = chartMax(maxv);
-			drawSeries(h1, chart, colors[c], maxv, NO, fill, 1.15);
+			drawSeries(h1, chart, colors[c], maxv, NO, fill, 1.4);
 			if (h2 != nil) {
-				drawSeries(h2, chart, c2, maxv, NO, 0, 1.05);
+				drawSeries(h2, chart, c2, maxv, NO, 0, 1.25);
 			}
 		}
 	}
@@ -372,6 +376,14 @@ static CGFloat panelHeight(NSDictionary *model) {
 	return out;
 }
 
+@end
+
+// Plain flipped container so subviews can use top-based frames inside glass.
+@interface AshoreFlippedView : NSView
+@end
+
+@implementation AshoreFlippedView
+- (BOOL)isFlipped { return YES; }
 @end
 
 // AshoreChromeView draws the header, the status dot, and the aggregate charts.
@@ -432,6 +444,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
 	NSFont *label = [NSFont systemFontOfSize:11];
 	CGFloat fill = dark ? 0.28 : 0.20;
+	CGFloat wash = dark ? 0.18 : 0.12;
 	NSArray *specs = @[
 		@{@"a": total[@"cpu"] ?: @"—", @"b": @"", @"label": @"CPU", @"h1": total[@"cpuH"] ?: @[], @"c1": cpuColor()},
 		@{@"a": total[@"mem"] ?: @"—", @"b": @"", @"label": @"Memory", @"h1": total[@"memH"] ?: @[], @"c1": memColor()},
@@ -452,13 +465,14 @@ static CGFloat panelHeight(NSDictionary *model) {
 		CGFloat x = colX((int)i);
 		BOOL pair = [spec[@"b"] length] > 0;
 		CGFloat ay = pair ? labelY - 2 * kValue : labelY - kValue;
-		drawText(spec[@"a"], NSMakeRect(x, ay, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+		drawText(spec[@"a"], NSMakeRect(x, ay, kCol, kValue), value,
+			 pair ? spec[@"c1"] : NSColor.labelColor, NSTextAlignmentRight);
 		if (pair) {
-			drawText(spec[@"b"], NSMakeRect(x, labelY - kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
+			drawText(spec[@"b"], NSMakeRect(x, labelY - kValue, kCol, kValue), value, spec[@"c2"], NSTextAlignmentRight);
 		}
 		drawText(spec[@"label"], NSMakeRect(x, labelY, kCol, kLabel), label, NSColor.secondaryLabelColor, NSTextAlignmentRight);
 		NSRect track = NSMakeRect(x, chartY, kCol, kChart);
-		drawTrack(track);
+		drawTrack(track, spec[@"c1"], wash);
 		NSRect chart = NSInsetRect(track, 1, 4);
 		NSArray *h1 = spec[@"h1"];
 		NSArray *h2 = spec[@"h2"];
@@ -468,9 +482,9 @@ static CGFloat panelHeight(NSDictionary *model) {
 			maxv = max2;
 		}
 		maxv = chartMax(maxv);
-		drawSeries(h1, chart, spec[@"c1"], maxv, NO, fill, 1.35);
+		drawSeries(h1, chart, spec[@"c1"], maxv, NO, fill, 1.6);
 		if (h2 != nil) {
-			drawSeries(h2, chart, spec[@"c2"], maxv, NO, 0, 1.15);
+			drawSeries(h2, chart, spec[@"c2"], maxv, NO, 0, 1.4);
 		}
 	}
 	NSFont *axis = [NSFont systemFontOfSize:10];
@@ -485,7 +499,8 @@ static CGFloat panelHeight(NSDictionary *model) {
 
 @interface AshorePanel : NSView
 @property(retain) NSDictionary *model;
-@property(retain) NSVisualEffectView *material;
+@property(retain) NSGlassEffectView *material;
+@property(retain) AshoreFlippedView *inner;
 @property(retain) AshoreChromeView *chrome;
 @property(retain) NSScrollView *scroll;
 @property(retain) AshoreRowsView *rowsView;
@@ -502,16 +517,21 @@ static CGFloat panelHeight(NSDictionary *model) {
 	if (self == nil) {
 		return nil;
 	}
-	// Translucent popover material behind everything; the panel layer clips it
-	// to the rounded corners.
-	self.material = [[NSVisualEffectView alloc] initWithFrame:frame];
-	self.material.material = NSVisualEffectMaterialPopover;
-	self.material.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-	self.material.state = NSVisualEffectStateActive;
+	// Liquid Glass behind everything, matching native popovers. The clear
+	// style keeps the desktop visible through the panel; the glass wraps the
+	// content through contentView and the panel layer clips the corners.
+	self.material = [[NSGlassEffectView alloc] initWithFrame:frame];
+	self.material.cornerRadius = 16;
+	self.material.style = NSGlassEffectViewStyleClear;
+	// Dark scrim under the clear glass so white text stays legible over any
+	// wallpaper or window showing through (the HUD pattern).
+	self.material.tintColor = [NSColor colorWithWhite:0 alpha:0.30];
+	self.inner = [[AshoreFlippedView alloc] initWithFrame:frame];
+	self.material.contentView = self.inner;
 	[self addSubview:self.material];
 
 	self.chrome = [[AshoreChromeView alloc] initWithFrame:frame];
-	[self addSubview:self.chrome];
+	[self.inner addSubview:self.chrome];
 
 	self.rowsView = [[AshoreRowsView alloc] initWithFrame:NSZeroRect];
 	self.scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
@@ -519,7 +539,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 	self.scroll.drawsBackground = NO;
 	self.scroll.hidden = YES;
 	self.scroll.documentView = self.rowsView;
-	[self addSubview:self.scroll];
+	[self.inner addSubview:self.scroll];
 
 	self.wantsLayer = YES;
 	self.layer.cornerRadius = 16;
@@ -646,6 +666,10 @@ static void showPanel(void) {
 		gWindow.level = NSPopUpMenuWindowLevel;
 		gWindow.opaque = NO;
 		gWindow.backgroundColor = NSColor.clearColor;
+		// The clear glass shows the desktop through, so the panel locks to
+		// dark appearance: white text and dark-mode chart colors stay
+		// legible regardless of what is behind it.
+		gWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
 		gWindow.hasShadow = YES;
 		gWindow.movable = NO;
 		gWindow.hidesOnDeactivate = NO;
