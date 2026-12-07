@@ -33,9 +33,18 @@ func NewClient(socket string) *Client {
 }
 
 type listed struct {
-	ID    string   `json:"Id"`
-	Names []string `json:"Names"`
-	State string   `json:"State"`
+	ID    string    `json:"Id"`
+	Names []string  `json:"Names"`
+	State string    `json:"State"`
+	Ports []portMap `json:"Ports"`
+}
+
+// portMap is one entry of /containers/json Ports. Entries without a
+// PublicPort are exposed inside the sandbox only, not forwarded to the Mac.
+type portMap struct {
+	Private int    `json:"PrivatePort"`
+	Public  int    `json:"PublicPort"`
+	Type    string `json:"Type"`
 }
 
 type statsBody struct {
@@ -89,9 +98,10 @@ func (c *Client) Poll(ctx context.Context) ([]Sample, error) {
 			defer cancel()
 			sm, err := c.stats(reqCtx, ref.ID, ref.Name)
 			if err != nil {
-				out[i] = Sample{ID: ref.ID, Name: ref.Name, Missing: true}
+				out[i] = Sample{ID: ref.ID, Name: ref.Name, Ports: ref.ports, Missing: true}
 				return
 			}
+			sm.Ports = ref.ports
 			out[i] = sm
 		}()
 	}
@@ -99,7 +109,10 @@ func (c *Client) Poll(ctx context.Context) ([]Sample, error) {
 	return out, nil
 }
 
-type ref struct{ ID, Name string }
+type ref struct {
+	ID, Name string
+	ports    []uint16
+}
 
 func (c *Client) list(ctx context.Context) ([]ref, error) {
 	var body []listed
@@ -118,7 +131,13 @@ func (c *Client) list(ctx context.Context) ([]ref, error) {
 		if name == "" {
 			name = shortID(item.ID)
 		}
-		out = append(out, ref{ID: item.ID, Name: name})
+		var ports []uint16
+		for _, p := range item.Ports {
+			if p.Public > 0 && p.Public <= 65535 {
+				ports = append(ports, uint16(p.Public))
+			}
+		}
+		out = append(out, ref{ID: item.ID, Name: name, ports: ports})
 	}
 	return out, nil
 }

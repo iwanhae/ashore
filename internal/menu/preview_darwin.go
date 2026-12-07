@@ -109,18 +109,27 @@ func runningFixture() series.Model {
 	jobRx := wave(n, func(i int) float64 { return 2 * (1 << 10) })
 	jobTx := wave(n, func(i int) float64 { return 400 })
 	rows := []series.Row{
-		{Name: "web", CPU: "20%", Mem: "48 MB", Rx: "6.0 KB/s", Tx: "1.5 KB/s", CPUH: webCPU, MemH: webMem, RxH: webRx, TxH: webTx},
-		{Name: "worker", CPU: "9.8%", Mem: "22 MB", Rx: "2.0 KB/s", Tx: "400 B/s", CPUH: jobCPU, MemH: jobMem, RxH: jobRx, TxH: jobTx},
+		{Name: "web", CPU: "20%", Mem: "48 MB", Rx: "6.0 KB/s", Tx: "1.5 KB/s", Ports: []uint16{9001}, CPUH: webCPU, MemH: webMem, RxH: webRx, TxH: webTx},
+		{Name: "worker", CPU: "9.8%", Mem: "22 MB", Rx: "2.0 KB/s", Tx: "400 B/s", Ports: []uint16{8025, 1025, 1110}, CPUH: jobCPU, MemH: jobMem, RxH: jobRx, TxH: jobTx},
 	}
 	// Extra rows so the preview shows the scrolled rows area.
 	for i := 1; i <= 6; i++ {
+		ports := []uint16(nil)
+		if i == 2 {
+			// Exercise the "+N" overflow badge.
+			ports = []uint16{3000, 3001, 3002, 3003}
+		}
 		rows = append(rows, series.Row{
-			Name: fmt.Sprintf("task-%d", i),
-			CPU:  "1.2%", Mem: "8 MB", Rx: "120 B/s", Tx: "60 B/s",
-			CPUH: wave(n, func(int) float64 { return 1 + float64(i%4) }),
-			MemH: wave(n, func(int) float64 { return 8 * (1 << 20) }),
-			RxH:  wave(n, func(int) float64 { return 120 }),
-			TxH:  wave(n, func(int) float64 { return 60 }),
+			Name:  fmt.Sprintf("task-%d", i),
+			CPU:   "1.2%",
+			Mem:   "8 MB",
+			Rx:    "120 B/s",
+			Tx:    "60 B/s",
+			Ports: ports,
+			CPUH:  wave(n, func(int) float64 { return 1 + float64(i%4) }),
+			MemH:  wave(n, func(int) float64 { return 8 * (1 << 20) }),
+			RxH:   wave(n, func(int) float64 { return 120 }),
+			TxH:   wave(n, func(int) float64 { return 60 }),
 		})
 	}
 	return series.Model{

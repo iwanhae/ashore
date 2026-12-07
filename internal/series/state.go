@@ -16,6 +16,7 @@ type Sample struct {
 	MemOK    bool
 	Rx, Tx   uint64
 	NetOK    bool
+	Ports    []uint16
 	Missing  bool
 }
 
@@ -28,15 +29,16 @@ type Model struct {
 
 // Row is one line of current values plus 100-point histories.
 type Row struct {
-	Name string `json:"name,omitempty"`
-	CPU  string `json:"cpu"`
-	Mem  string `json:"mem"`
-	Rx   string `json:"rx"`
-	Tx   string `json:"tx"`
-	CPUH []any  `json:"cpuH"`
-	MemH []any  `json:"memH"`
-	RxH  []any  `json:"rxH"`
-	TxH  []any  `json:"txH"`
+	Name  string   `json:"name,omitempty"`
+	CPU   string   `json:"cpu"`
+	Mem   string   `json:"mem"`
+	Rx    string   `json:"rx"`
+	Tx    string   `json:"tx"`
+	Ports []uint16 `json:"ports,omitempty"`
+	CPUH  []any    `json:"cpuH"`
+	MemH  []any    `json:"memH"`
+	RxH   []any    `json:"rxH"`
+	TxH   []any    `json:"txH"`
 }
 
 type counters struct {
@@ -49,6 +51,7 @@ type counters struct {
 
 type track struct {
 	name             string
+	ports            []uint16
 	cpu, mem, rx, tx Ring
 	prev             counters
 }
@@ -93,6 +96,9 @@ func (s *State) Observe(now time.Time, samples []Sample) Model {
 		}
 		if sm.Name != "" {
 			tr.name = sm.Name
+		}
+		if !sm.Missing {
+			tr.ports = sm.Ports
 		}
 		if sm.Missing {
 			tr.cpu.Push(math.NaN())
@@ -222,15 +228,16 @@ func rowFrom(tr *track) Row {
 	rx, rxOK := last(tr.rx)
 	tx, txOK := last(tr.tx)
 	return Row{
-		Name: tr.name,
-		CPU:  formatPercent(cpu, cpuOK),
-		Mem:  formatBytes(mem, memOK),
-		Rx:   formatRate(rx, rxOK),
-		Tx:   formatRate(tx, txOK),
-		CPUH: tr.cpu.History(),
-		MemH: tr.mem.History(),
-		RxH:  tr.rx.History(),
-		TxH:  tr.tx.History(),
+		Name:  tr.name,
+		CPU:   formatPercent(cpu, cpuOK),
+		Mem:   formatBytes(mem, memOK),
+		Rx:    formatRate(rx, rxOK),
+		Tx:    formatRate(tx, txOK),
+		Ports: tr.ports,
+		CPUH:  tr.cpu.History(),
+		MemH:  tr.mem.History(),
+		RxH:   tr.rx.History(),
+		TxH:   tr.tx.History(),
 	}
 }
 

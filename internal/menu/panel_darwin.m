@@ -162,6 +162,29 @@ static NSString *arrow(NSString *prefix, NSString *value) {
 
 static CGFloat colX(int i) { return kPad + i * (kCol + kGap); }
 
+// Forwarded host ports render as ":9001 :8025"; beyond three, "+N" marks the rest.
+static NSString *portBadge(NSArray *ports) {
+	if (![ports isKindOfClass:[NSArray class]] || ports.count == 0) {
+		return nil;
+	}
+	NSMutableArray *parts = [NSMutableArray array];
+	NSUInteger show = ports.count <= 3 ? ports.count : 2;
+	for (NSUInteger i = 0; i < show; i++) {
+		id v = ports[i];
+		if (![v isKindOfClass:[NSNumber class]] || [v unsignedShortValue] == 0) {
+			continue;
+		}
+		[parts addObject:[NSString stringWithFormat:@":%@", v]];
+	}
+	if (ports.count > show) {
+		[parts addObject:[NSString stringWithFormat:@"+%lu", (unsigned long)(ports.count - show)]];
+	}
+	if (parts.count == 0) {
+		return nil;
+	}
+	return [parts componentsJoinedByString:@" "];
+}
+
 // One fluke. The tips are the high outer points, the trailing edge falls
 // into a notch, and a short peduncle crosses the water line.
 static NSBezierPath *flukeMark(CGFloat x, CGFloat y) {
@@ -273,13 +296,22 @@ static CGFloat panelHeight(NSDictionary *model) {
 	CGFloat fill = dark ? 0.30 : 0.16;
 	NSFont *name = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
 	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+	NSFont *badgeFont = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
 	for (NSUInteger i = 0; i < rows.count; i++) {
 		NSDictionary *row = rows[i];
 		if (![row isKindOfClass:[NSDictionary class]]) {
 			continue;
 		}
 		CGFloat top = i * kRow;
-		drawText(row[@"name"] ?: @"", NSMakeRect(kPad, top, kWidth - 2 * kPad, kRowName), name, NSColor.labelColor, NSTextAlignmentLeft);
+		NSString *badge = portBadge(row[@"ports"]);
+		CGFloat nameW = kWidth - 2 * kPad;
+		if (badge != nil) {
+			CGSize size = [badge sizeWithAttributes:@{NSFontAttributeName: badgeFont}];
+			drawText(badge, NSMakeRect(kWidth - kPad - size.width, top, size.width + 2, kRowName),
+				 badgeFont, NSColor.secondaryLabelColor, NSTextAlignmentRight);
+			nameW = kWidth - 2 * kPad - size.width - 10;
+		}
+		drawText(row[@"name"] ?: @"", NSMakeRect(kPad, top, nameW, kRowName), name, NSColor.labelColor, NSTextAlignmentLeft);
 		NSArray *vals = @[ row[@"cpu"] ?: @"—", row[@"mem"] ?: @"—", arrow(@"↓ ", row[@"rx"]) ];
 		NSArray *hists = @[ row[@"cpuH"] ?: @[], row[@"memH"] ?: @[], row[@"rxH"] ?: @[] ];
 		NSArray *colors = @[ cpuColor(dark), memColor(dark), rxColor(dark) ];
@@ -395,6 +427,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 	self.scroll.hidden = !running;
 	self.scroll.frame = NSMakeRect(0, scrollTop, kWidth, rowsAreaHeight(self.model));
 	self.rowsView.frame = NSMakeRect(0, 0, kWidth, rowsContentHeight(self.model));
+	[self.rowsView setNeedsDisplay:YES];
 	[self setNeedsDisplay:YES];
 }
 

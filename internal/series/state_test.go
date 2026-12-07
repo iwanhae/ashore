@@ -68,4 +68,9 @@ func TestObserveSortsAndReturnsAllRows(t *testing.T) {
 	if m.Rows[0].Name != "a" || m.Rows[1].Name != "b" || m.Rows[7].Name != "z" {
 		t.Fatalf("order = %s %s %s", m.Rows[0].Name, m.Rows[1].Name, m.Rows[7].Name)
 	}
+	samples[1].Ports = []uint16{9001}
+	m = s.Observe(time.Unix(1, 0), samples)
+	if len(m.Rows[0].Ports) != 1 || m.Rows[0].Ports[0] != 9001 {
+		t.Fatalf("ports = %v, want [9001]", m.Rows[0].Ports)
+	}
 }

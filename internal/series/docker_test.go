@@ -37,7 +37,8 @@ func TestPollReadsRunningContainers(t *testing.T) {
 		switch {
 		case r.URL.Path == "/containers/json":
 			_, _ = w.Write([]byte(`[
-				{"Id":"abc","Names":["/web"],"State":"running"},
+				{"Id":"abc","Names":["/web"],"State":"running",
+				 "Ports":[{"PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},{"PrivatePort":5432,"Type":"tcp"}]},
 				{"Id":"old","Names":["/old"],"State":"exited"}
 			]`))
 		case r.URL.Path == "/containers/abc/stats":
@@ -63,6 +64,9 @@ func TestPollReadsRunningContainers(t *testing.T) {
 	sm := got[0]
 	if sm.Name != "web" || sm.Mem != 4000 || sm.Online != 4 || sm.Rx != 10 || sm.Tx != 4 {
 		t.Fatalf("sample = %+v", sm)
+	}
+	if len(sm.Ports) != 1 || sm.Ports[0] != 9001 {
+		t.Fatalf("ports = %v, want [9001]", sm.Ports)
 	}
 	var st State
 	model := st.Observe(time.Unix(0, 0), got)
