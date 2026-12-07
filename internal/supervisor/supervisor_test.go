@@ -3,10 +3,12 @@ package supervisor
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ashore/internal/config"
 )
@@ -34,6 +36,255 @@ func TestTailFileAndLogs(t *testing.T) {
 	if buf.String() != content {
 		t.Fatalf("all = %q", buf.String())
 	}
+
+	// Menu log selection and large multi-chunk streaming.
+	menuLogPath := filepath.Join(dir, config.MenuLogFile)
+	var large strings.Builder
+	for i := 1; i <= 4000; i++ {
+		fmt.Fprintf(&large, "menu-line-%04d: %s\n", i, strings.Repeat("x", 30))
+	}
+	largeStr := large.String()
+	if int64(len(largeStr)) < 4*tailChunkSize {
+		t.Fatalf("expected multi-chunk test file, got %d bytes", len(largeStr))
+	}
+	if err := os.WriteFile(menuLogPath, []byte(largeStr), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	buf.Reset()
+	if err := Logs(context.Background(), dir, LogOptions{Menu: true, All: true}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != largeStr {
+		t.Fatalf("menu all mismatch: got %d bytes, want %d bytes", buf.Len(), len(largeStr))
+	}
+
+	buf.Reset()
+	if err := Logs(context.Background(), dir, LogOptions{Menu: true, Tail: 3}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	wantTail := string(lastNLines([]byte(largeStr), 3))
+	if buf.String() != wantTail {
+		t.Fatalf("menu tail 3 = %q, want %q", buf.String(), wantTail)
+	}
+}
+
+func TestLogsFollowDoesNotDuplicateOrDrop(t *testing.T) {
+	for _, opts := range []LogOptions{
+		{Follow: true, Tail: 2},
+		{Follow: true, All: true},
+	} {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, config.LogFile)
+		initial := "line1\nline2\nline3\n"
+		if err := os.WriteFile(logPath, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var buf bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			done <- Logs(ctx, dir, opts, &buf)
+		}()
+
+		// Give Logs a brief moment to read initial snapshot, then append.
+		time.Sleep(50 * time.Millisecond)
+		f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString("line4\n")
+		_ = f.Close()
+
+		time.Sleep(300 * time.Millisecond)
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Logs(%+v) error: %v", opts, err)
+		}
+
+		want := "line2\nline3\nline4\n"
+		if opts.All {
+			want = "line1\nline2\nline3\nline4\n"
+		}
+		if buf.String() != want {
+			t.Fatalf("Logs(%+v) = %q, want %q", opts, buf.String(), want)
+		}
+	}
+}
+
+func TestRotateLog(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "engine.log")
+	backup := p + ".1"
+
+	// Missing file is a no-op.
+	if err := rotateLog(p, 100); err != nil {
+		t.Fatalf("rotateLog missing file: %v", err)
+	}
+
+	// Below threshold: not rotated.
+	small := bytes.Repeat([]byte("a"), 99)
+	if err := os.WriteFile(p, small, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateLog(p, 100); err != nil {
+		t.Fatalf("rotateLog below threshold: %v", err)
+	}
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatalf("backup should not exist below threshold, err=%v", err)
+	}
+	if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, small) {
+		t.Fatalf("original modified below threshold: err=%v len=%d", err, len(got))
+	}
+
+	// At exact threshold: rotated to .1.
+	exact := bytes.Repeat([]byte("b"), 100)
+	if err := os.WriteFile(p, exact, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateLog(p, 100); err != nil {
+		t.Fatalf("rotateLog at threshold: %v", err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("original should be moved at threshold, err=%v", err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || !bytes.Equal(got, exact) {
+		t.Fatalf("backup at threshold mismatch: err=%v len=%d", err, len(got))
+	}
+
+	// Above threshold: rotates and overwrites previous .1 backup.
+	larger := bytes.Repeat([]byte("c"), 150)
+	if err := os.WriteFile(p, larger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateLog(p, 100); err != nil {
+		t.Fatalf("rotateLog above threshold: %v", err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("original should be moved above threshold, err=%v", err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || !bytes.Equal(got, larger) {
+		t.Fatalf("backup not replaced: err=%v len=%d", err, len(got))
+	}
+}
+
+func TestTailFileEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+
+	cases := []struct {
+		name    string
+		content string
+		ns      []int
+	}{
+		{name: "empty", content: "", ns: []int{0, 1, 5}},
+		{name: "single_no_nl", content: "hello", ns: []int{0, 1, 2}},
+		{name: "single_with_nl", content: "hello\n", ns: []int{0, 1, 2}},
+		{name: "only_nl", content: "\n", ns: []int{1, 2}},
+		{name: "two_nls", content: "\n\n", ns: []int{1, 2, 3}},
+		{name: "three_nls", content: "\n\n\n", ns: []int{1, 2, 3, 4}},
+		{name: "leading_nl", content: "\na\n", ns: []int{1, 2, 3}},
+		{name: "trailing_nl", content: "a\nb\nc\nd\n", ns: []int{0, 1, 2, 3, 4, 5}},
+		{name: "no_trailing_nl", content: "a\nb\nc\nd", ns: []int{0, 1, 2, 3, 4, 5}},
+		{name: "blank_lines_middle", content: "a\n\n\nb\n", ns: []int{1, 2, 3, 4, 5}},
+	}
+
+	chunkSizes := []int64{1, 2, 3, 5, 7, 16, tailChunkSize}
+
+	for _, tc := range cases {
+		p := filepath.Join(dir, tc.name+".log")
+		raw := []byte(tc.content)
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range tc.ns {
+			want := lastNLines(raw, n)
+			for _, cs := range chunkSizes {
+				got, endOff, err := tailFileChunked(p, n, cs)
+				if err != nil {
+					t.Fatalf("%s n=%d chunk=%d: %v", tc.name, n, cs, err)
+				}
+				if endOff != int64(len(raw)) {
+					t.Fatalf("%s n=%d chunk=%d: endOff=%d, want %d", tc.name, n, cs, endOff, len(raw))
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("%s n=%d chunk=%d: got %q, want %q", tc.name, n, cs, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestTailFileMultiChunkAndLongLines(t *testing.T) {
+	dir := t.TempDir()
+
+	// Large multi-chunk file (> 5 chunks of 32 KiB) with small tail.
+	var sb strings.Builder
+	for i := 1; i <= 5000; i++ {
+		fmt.Fprintf(&sb, "entry-%05d %s\n", i, strings.Repeat("z", 30))
+	}
+	large := []byte(sb.String())
+	if int64(len(large)) < 5*tailChunkSize {
+		t.Fatalf("expected > 5 chunks, got %d bytes", len(large))
+	}
+	largePath := filepath.Join(dir, "large.log")
+	if err := os.WriteFile(largePath, large, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, endOff, err := tailFile(largePath, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endOff != int64(len(large)) {
+		t.Fatalf("large endOff = %d, want %d", endOff, len(large))
+	}
+	want := lastNLines(large, 5)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("large tail mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+
+	// Verify endOff aligns cleanly with subsequent appended bytes.
+	f, err := os.OpenFile(largePath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("appended-after-tail\n")
+	_ = f.Close()
+	if extra := string(readFromOffset(largePath, endOff)); extra != "appended-after-tail\n" {
+		t.Fatalf("readFromOffset(endOff) = %q, want %q", extra, "appended-after-tail\n")
+	}
+
+	// Single very long line spanning > 3 chunks (100 KiB), preceded by a short line.
+	longLine := strings.Repeat("L", 100*1024)
+	longContent := []byte("prefix-1\nprefix-2\n" + longLine + "\n")
+	longPath := filepath.Join(dir, "longline.log")
+	if err := os.WriteFile(longPath, longContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got1, end1, err := tailFile(longPath, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end1 != int64(len(longContent)) {
+		t.Fatalf("longline endOff = %d, want %d", end1, len(longContent))
+	}
+	if !bytes.Equal(got1, []byte(longLine+"\n")) {
+		t.Fatalf("longline tail 1 len = %d, want %d", len(got1), len(longLine)+1)
+	}
+
+	got2, end2, err := tailFile(longPath, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end2 != int64(len(longContent)) {
+		t.Fatalf("longline tail 2 endOff = %d, want %d", end2, len(longContent))
+	}
+	if !bytes.Equal(got2, []byte("prefix-2\n"+longLine+"\n")) {
+		t.Fatalf("longline tail 2 mismatch: len=%d", len(got2))
+	}
 }
 
 func TestReadFromOffsetSkipsPreviousSessions(t *testing.T) {
@@ -53,6 +304,23 @@ func TestReadFromOffsetSkipsPreviousSessions(t *testing.T) {
 	got := string(readFromOffset(p, off))
 	if got != "new-1\nnew-2\n" {
 		t.Fatalf("readFromOffset = %q", got)
+	}
+}
+
+func TestReadFromOffsetResetsAfterRotation(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "engine.log")
+	if err := os.WriteFile(p, []byte("fresh-session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a startOff captured before rotation, larger than the new file.
+	got := string(readFromOffset(p, 1024))
+	if got != "fresh-session\n" {
+		t.Fatalf("readFromOffset with stale offset = %q, want %q", got, "fresh-session\n")
+	}
+	// Exact file size offset returns empty.
+	if got := string(readFromOffset(p, fileSize(p))); got != "" {
+		t.Fatalf("readFromOffset at EOF = %q, want empty", got)
 	}
 }
 

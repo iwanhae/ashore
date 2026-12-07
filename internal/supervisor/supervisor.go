@@ -171,10 +171,10 @@ func startEngine(ctx context.Context, stateDir string, cfg config.Config, verbos
 	}
 
 	logPath := filepath.Join(stateDir, config.LogFile)
-	startOff := fileSize(logPath)
 	firstLaunch := dirEmpty(cfg.CacheDir)
 
-	pid, err = spawn(stateDir, EngineCommand, config.LogFile, config.PidFile)
+	var startOff int64
+	pid, startOff, err = spawn(stateDir, EngineCommand, config.LogFile, config.PidFile)
 	unlock()
 	if err != nil {
 		return false, 0, err
@@ -231,7 +231,7 @@ func ensureMenu(stateDir string) error {
 		unlock()
 		return nil
 	}
-	pid, err := spawn(stateDir, MenuCommand, config.MenuLogFile, config.MenuPidFile)
+	pid, _, err := spawn(stateDir, MenuCommand, config.MenuLogFile, config.MenuPidFile)
 	unlock()
 	if err != nil {
 		return err
@@ -250,19 +250,26 @@ func ensureMenu(stateDir string) error {
 }
 
 // spawn runs `ashore <command>` in its own session. The caller releases the
-// process so a short-lived parent does not keep it as a zombie.
-func spawn(stateDir, command, logName, pidName string) (int, error) {
+// process so a short-lived parent does not keep it as a zombie. It returns the
+// child PID and the byte offset in the log file where this session starts
+// (after any rotation).
+func spawn(stateDir, command, logName, pidName string) (int, int64, error) {
 	logPath := filepath.Join(stateDir, logName)
+	_ = rotateLog(logPath, maxLogBytes)
 	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer logf.Close()
+	var startOff int64
+	if st, err := logf.Stat(); err == nil {
+		startOff = st.Size()
+	}
 	fmt.Fprintf(logf, "\n--- ashore %s %s ---\n", command, time.Now().Format(time.RFC3339))
 
 	exe, err := os.Executable()
 	if err != nil {
-		return 0, fmt.Errorf("ashore: find this executable: %w", err)
+		return 0, 0, fmt.Errorf("ashore: find this executable: %w", err)
 	}
 	cmd := exec.Command(exe, command)
 	cmd.Env = replaceEnv(os.Environ(), "ASHORE_STATE_DIR", stateDir)
@@ -271,15 +278,15 @@ func spawn(stateDir, command, logName, pidName string) (int, error) {
 	cmd.Stderr = logf
 	cmd.SysProcAttr = detachSysProcAttr()
 	if err := cmd.Start(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	pid := cmd.Process.Pid
 	if err := writeNamedPID(stateDir, pidName, pid); err != nil {
 		_ = cmd.Process.Kill()
-		return 0, err
+		return 0, 0, err
 	}
 	_ = cmd.Process.Release()
-	return pid, nil
+	return pid, startOff, nil
 }
 
 // Stop shuts down the menu bar (unless KeepMenu is set) and the engine.
@@ -385,7 +392,19 @@ func Logs(ctx context.Context, stateDir string, opts LogOptions, w io.Writer) er
 	if opts.All {
 		n = 0
 	}
-	data, endOff, err := tailFile(path, n)
+	var (
+		endOff int64
+		err    error
+	)
+	if n <= 0 {
+		endOff, err = streamFile(path, w)
+	} else {
+		var data []byte
+		data, endOff, err = tailFile(path, n)
+		if err == nil && len(data) > 0 {
+			_, err = w.Write(data)
+		}
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			if !opts.Follow {
@@ -395,11 +414,6 @@ func Logs(ctx context.Context, stateDir string, opts LogOptions, w io.Writer) er
 			return nil
 		}
 		return err
-	}
-	if len(data) > 0 {
-		if _, err := w.Write(data); err != nil {
-			return err
-		}
 	}
 	if opts.Follow {
 		followFileFrom(ctx, path, endOff, w)
