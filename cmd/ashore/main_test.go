@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -540,5 +541,53 @@ func TestMountAddRejectsDuplicateGuest(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), hostDir1) || strings.Contains(out.String(), hostDir2) {
 		t.Fatalf("unexpected mounts after rejected add:\n%s", out.String())
+	}
+}
+
+func TestStopWhenNotRunningCapturesOutput(t *testing.T) {
+	setTempStateDir(t)
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"stop"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("stop returned %d, want 0 (stderr=%q)", code, errBuf.String())
+	}
+	if out.String() != "Ashore is not running\n" {
+		t.Fatalf("stop stdout = %q, want %q", out.String(), "Ashore is not running\n")
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("stop stderr = %q, want empty", errBuf.String())
+	}
+}
+
+func TestInstallScriptEntitlementsMatch(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	repoRoot := filepath.Join(filepath.Dir(thisFile), "..", "..")
+
+	want, err := os.ReadFile(filepath.Join(repoRoot, "entitlements.plist"))
+	if err != nil {
+		t.Fatalf("read entitlements.plist: %v", err)
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "install.sh"))
+	if err != nil {
+		t.Fatalf("read scripts/install.sh: %v", err)
+	}
+
+	startMarker := []byte("cat >\"$workdir/entitlements.plist\" <<'EOF'\n")
+	start := bytes.Index(script, startMarker)
+	if start < 0 {
+		t.Fatal("scripts/install.sh missing entitlements.plist heredoc start")
+	}
+	body := script[start+len(startMarker):]
+	endMarker := []byte("\nEOF\n")
+	end := bytes.Index(body, endMarker)
+	if end < 0 {
+		t.Fatal("scripts/install.sh missing entitlements.plist heredoc end")
+	}
+	got := body[:end+1] // keep trailing newline of plist content
+
+	if !bytes.Equal(got, want) {
+		t.Fatalf("scripts/install.sh entitlements.plist heredoc drifted from entitlements.plist:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }

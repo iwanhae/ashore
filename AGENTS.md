@@ -5,7 +5,7 @@ Prototype: runs `dockerd` inside one gvx sandbox on macOS (Apple Silicon, macOS 
 ## Build and verify
 
 - Build with `make build` (or `./scripts/build-darwin.sh`), never plain `go build`: on macOS the script ad-hoc codesigns with `entitlements.plist` (`com.apple.security.hypervisor`); an unsigned binary cannot open the guest.
-- CI only runs on release tags (`release.yml`); there is no PR workflow. Verify locally with `go vet ./... && go test ./...` (fast unit tests, no services needed).
+- CI runs on `main` pushes and pull requests (`ci.yml`: `go vet ./...`, `go test -race ./...`, and `./scripts/build-darwin.sh`) and on release tags (`release.yml`: verify, build, and publish). Verify locally with `go vet ./... && go test -race ./...` (fast unit tests, no services needed).
 - Single test: `go test ./internal/series -run TestRing`.
 
 ## Architecture

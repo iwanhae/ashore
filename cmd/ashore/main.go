@@ -60,11 +60,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var code int
 	switch args[0] {
 	case "start":
-		code, err = runStart(ctx, stateDir, args[1:], stderr)
+		code, err = runStart(ctx, stateDir, args[1:], stdout, stderr)
 	case "stop":
-		code, err = runStop(stateDir, args[1:], stderr)
+		code, err = runStop(stateDir, args[1:], stdout, stderr)
 	case "restart":
-		code, err = runRestart(ctx, stateDir, args[1:], stderr)
+		code, err = runRestart(ctx, stateDir, args[1:], stdout, stderr)
 	case "status":
 		code, err = runStatus(stateDir, args[1:], stdout, stderr)
 	case "mount":
@@ -195,8 +195,8 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && bf.IsBoolFlag()
 }
 
-func runStart(ctx context.Context, stateDir string, args []string, stderr io.Writer) (int, error) {
-	var opts supervisor.StartOptions
+func runStart(ctx context.Context, stateDir string, args []string, stdout, stderr io.Writer) (int, error) {
+	opts := supervisor.StartOptions{Stdout: stdout, Stderr: stderr}
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.BoolVar(&opts.NoMenu, "no-menu", false, "do not launch the menu bar status item")
 	fs.BoolVar(&opts.NoContext, "no-context", false, "do not create or switch the Docker CLI context")
@@ -215,8 +215,8 @@ func runStart(ctx context.Context, stateDir string, args []string, stderr io.Wri
 	return 0, nil
 }
 
-func runStop(stateDir string, args []string, stderr io.Writer) (int, error) {
-	var opts supervisor.StopOptions
+func runStop(stateDir string, args []string, stdout, stderr io.Writer) (int, error) {
+	opts := supervisor.StopOptions{Stdout: stdout, Stderr: stderr}
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	fs.BoolVar(&opts.Force, "force", false, "force-kill the engine immediately")
 	fs.BoolVar(&opts.KeepMenu, "keep-menu", false, "leave the menu bar icon running")
@@ -233,8 +233,8 @@ func runStop(stateDir string, args []string, stderr io.Writer) (int, error) {
 	return 0, nil
 }
 
-func runRestart(ctx context.Context, stateDir string, args []string, stderr io.Writer) (int, error) {
-	var opts supervisor.StartOptions
+func runRestart(ctx context.Context, stateDir string, args []string, stdout, stderr io.Writer) (int, error) {
+	opts := supervisor.StartOptions{Stdout: stdout, Stderr: stderr}
 	fs := flag.NewFlagSet("restart", flag.ContinueOnError)
 	fs.BoolVar(&opts.NoMenu, "no-menu", false, "do not launch the menu bar status item")
 	fs.BoolVar(&opts.NoContext, "no-context", false, "do not create or switch the Docker CLI context")
@@ -364,7 +364,7 @@ func runMount(ctx context.Context, stateDir string, args []string, stdout, stder
 			return 1, err
 		}
 		fmt.Fprintf(stdout, "Added mount: %s -> %s\n", b.Host, b.Guest)
-		return maybeRestart(ctx, stateDir, restart, stdout)
+		return maybeRestart(ctx, stateDir, restart, stdout, stderr)
 
 	case "rm":
 		var restart bool
@@ -393,7 +393,7 @@ func runMount(ctx context.Context, stateDir string, args []string, stdout, stder
 			return 1, err
 		}
 		fmt.Fprintf(stdout, "Removed mount: %s -> %s\n", removed.Host, removed.Guest)
-		return maybeRestart(ctx, stateDir, restart, stdout)
+		return maybeRestart(ctx, stateDir, restart, stdout, stderr)
 	}
 	return 0, nil
 }
@@ -502,7 +502,7 @@ func runConfig(ctx context.Context, stateDir string, args []string, stdin io.Rea
 			return 1, err
 		}
 		fmt.Fprintf(stdout, "Updated %s = %s in %s\n", fs.Arg(0), fs.Arg(1), config.FilePath(stateDir))
-		return maybeRestart(ctx, stateDir, restart, stdout)
+		return maybeRestart(ctx, stateDir, restart, stdout, stderr)
 
 	case "edit":
 		fs := flag.NewFlagSet("config edit", flag.ContinueOnError)
@@ -531,7 +531,7 @@ func runConfig(ctx context.Context, stateDir string, args []string, stdin io.Rea
 			return 1, fmt.Errorf("ashore: edited config is invalid: %w", err)
 		}
 		fmt.Fprintln(stdout, "Configuration valid.")
-		return maybeRestart(ctx, stateDir, false, stdout)
+		return maybeRestart(ctx, stateDir, false, stdout, stderr)
 	}
 	return 0, nil
 }
@@ -552,12 +552,12 @@ func configUsage(w io.Writer) {
 `)
 }
 
-func maybeRestart(ctx context.Context, stateDir string, restart bool, stdout io.Writer) (int, error) {
+func maybeRestart(ctx context.Context, stateDir string, restart bool, stdout, stderr io.Writer) (int, error) {
 	if _, running := supervisor.EnginePID(stateDir); !running {
 		return 0, nil
 	}
 	if restart {
-		if err := supervisor.Restart(ctx, stateDir, supervisor.StartOptions{}); err != nil {
+		if err := supervisor.Restart(ctx, stateDir, supervisor.StartOptions{Stdout: stdout, Stderr: stderr}); err != nil {
 			return 1, err
 		}
 		return 0, nil
@@ -642,7 +642,7 @@ func runReset(stateDir string, args []string, stdin io.Reader, stdout, stderr io
 	if code, ok := parseFlags(fs, args, 0, stderr); !ok {
 		return code, nil
 	}
-	if err := supervisor.Reset(stateDir, opts, stdin, stdout); err != nil {
+	if err := supervisor.Reset(stateDir, opts, stdin, stdout, stderr); err != nil {
 		return 1, err
 	}
 	return 0, nil

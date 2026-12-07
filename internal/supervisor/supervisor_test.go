@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -342,17 +343,24 @@ func TestResetRemovesVolumesAndRespectsCancel(t *testing.T) {
 	}
 
 	// Cancel keeps everything intact.
-	var out bytes.Buffer
-	if err := Reset(dir, ResetOptions{}, strings.NewReader("n\n"), &out); err != nil {
+	var out, errBuf bytes.Buffer
+	if err := Reset(dir, ResetOptions{}, strings.NewReader("n\n"), &out, &errBuf); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(volDir); err != nil {
 		t.Fatalf("volumes removed on cancel: %v", err)
 	}
+	if !strings.Contains(out.String(), "Canceled.") {
+		t.Fatalf("cancel output = %q, want Canceled.", out.String())
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("unexpected stderr on cancel: %q", errBuf.String())
+	}
 
 	// Confirmed default reset removes volumes only, keeping cache.
 	out.Reset()
-	if err := Reset(dir, ResetOptions{Yes: true}, strings.NewReader(""), &out); err != nil {
+	errBuf.Reset()
+	if err := Reset(dir, ResetOptions{Yes: true}, strings.NewReader(""), &out, &errBuf); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(volDir); !os.IsNotExist(err) {
@@ -361,12 +369,202 @@ func TestResetRemovesVolumesAndRespectsCancel(t *testing.T) {
 	if _, err := os.Stat(cacheDir); err != nil {
 		t.Fatalf("cache should be preserved without --cache: %v", err)
 	}
+	if !strings.Contains(out.String(), "Ashore is not running\n") {
+		t.Fatalf("reset output missing stop message: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "Reset complete.\n") {
+		t.Fatalf("reset output missing completion message: %q", out.String())
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("unexpected stderr on default reset: %q", errBuf.String())
+	}
 
 	// Reset with --cache removes cache too.
-	if err := Reset(dir, ResetOptions{Cache: true, Yes: true}, strings.NewReader(""), &out); err != nil {
+	out.Reset()
+	errBuf.Reset()
+	if err := Reset(dir, ResetOptions{Cache: true, Yes: true}, strings.NewReader(""), &out, &errBuf); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(cacheDir); !os.IsNotExist(err) {
 		t.Fatalf("cache should be removed with --cache, err=%v", err)
 	}
+	if !strings.Contains(out.String(), "Ashore is not running\n") {
+		t.Fatalf("cache reset output missing stop message: %q", out.String())
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("unexpected stderr on cache reset: %q", errBuf.String())
+	}
+}
+
+func TestStopNotRunningWritesToInjectedStdout(t *testing.T) {
+	t.Run("existing empty state dir", func(t *testing.T) {
+		dir := t.TempDir()
+		var out, errBuf bytes.Buffer
+		if err := Stop(dir, StopOptions{Stdout: &out, Stderr: &errBuf}); err != nil {
+			t.Fatalf("Stop returned error: %v", err)
+		}
+		if out.String() != "Ashore is not running\n" {
+			t.Fatalf("Stop stdout = %q, want %q", out.String(), "Ashore is not running\n")
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("Stop stderr = %q, want empty", errBuf.String())
+		}
+	})
+
+	t.Run("missing state dir", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "does-not-exist")
+		var out, errBuf bytes.Buffer
+		if err := Stop(dir, StopOptions{Stdout: &out, Stderr: &errBuf}); err != nil {
+			t.Fatalf("Stop returned error: %v", err)
+		}
+		if out.String() != "Ashore is not running\n" {
+			t.Fatalf("Stop stdout = %q, want %q", out.String(), "Ashore is not running\n")
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("Stop stderr = %q, want empty", errBuf.String())
+		}
+	})
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func waitForOutput(t *testing.T, buf *syncBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if buf.String() == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for output %q; got %q", want, buf.String())
+}
+
+func TestFollowFileFrom(t *testing.T) {
+	t.Run("streams appended bytes", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "engine.log")
+		if err := os.WriteFile(p, []byte("old-line\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		startOff := fileSize(p)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var buf syncBuffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			followFileFrom(ctx, p, startOff, &buf)
+		}()
+
+		appendLine := func(s string) {
+			t.Helper()
+			f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(s); err != nil {
+				_ = f.Close()
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		appendLine("first\n")
+		waitForOutput(t, &buf, "first\n")
+
+		appendLine("second\n")
+		waitForOutput(t, &buf, "first\nsecond\n")
+
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("followFileFrom did not exit after context cancel")
+		}
+		if buf.String() != "first\nsecond\n" {
+			t.Fatalf("got %q, want %q", buf.String(), "first\nsecond\n")
+		}
+	})
+
+	t.Run("resets offset on truncate and rotation", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "engine.log")
+		initial := strings.Repeat("old-log-entry\n", 10)
+		if err := os.WriteFile(p, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		startOff := fileSize(p)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var buf syncBuffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			followFileFrom(ctx, p, startOff, &buf)
+		}()
+
+		// Truncate in place to a smaller file.
+		if err := os.WriteFile(p, []byte("after-truncate\n"), 0o600); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		waitForOutput(t, &buf, "after-truncate\n")
+
+		// Rotate by renaming away and writing a new smaller file.
+		if err := os.Rename(p, p+".1"); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("rot\n"), 0o600); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		waitForOutput(t, &buf, "after-truncate\nrot\n")
+
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("followFileFrom did not exit after context cancel")
+		}
+	})
+
+	t.Run("exits cleanly on context cancel when file missing", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "missing.log")
+		ctx, cancel := context.WithCancel(context.Background())
+		var buf syncBuffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			followFileFrom(ctx, p, 0, &buf)
+		}()
+
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("followFileFrom did not exit after context cancel")
+		}
+		if buf.String() != "" {
+			t.Fatalf("got %q, want empty", buf.String())
+		}
+	})
 }

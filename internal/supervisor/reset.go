@@ -19,7 +19,9 @@ type ResetOptions struct {
 }
 
 // Reset stops Ashore and removes stored state according to opts.
-func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout io.Writer) error {
+func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout, stderr io.Writer) error {
+	stdout = outWriter(stdout)
+	stderr = errWriter(stderr)
 	cfg, err := config.Load(stateDir)
 	if err != nil {
 		// Fall back to defaults so reset can still clean up a broken config.
@@ -55,13 +57,13 @@ func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout io.Writer
 		}
 	}
 
-	if err := Stop(stateDir, StopOptions{}); err != nil {
+	if err := Stop(stateDir, StopOptions{Stdout: stdout, Stderr: stderr}); err != nil {
 		return err
 	}
 
 	if opts.All {
 		if err := dockerctx.Remove(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not remove docker context %q: %v\n", dockerctx.ContextName, err)
+			fmt.Fprintf(stderr, "warning: could not remove docker context %q: %v\n", dockerctx.ContextName, err)
 		}
 		if err := os.RemoveAll(stateDir); err != nil {
 			return fmt.Errorf("ashore: remove %s: %w", stateDir, err)
