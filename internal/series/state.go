@@ -76,6 +76,29 @@ func (s *State) Starting() Model {
 	return Model{State: "starting"}
 }
 
+// ResetBaseline clears rate counter baselines and inserts a gap into non-empty
+// histories so waking from sleep preserves prior charts without computing rates
+// across the sleep interval.
+func (s *State) ResetBaseline() {
+	for _, tr := range s.byID {
+		tr.prev = counters{}
+		pushGap(&tr.cpu)
+		pushGap(&tr.mem)
+		pushGap(&tr.rx)
+		pushGap(&tr.tx)
+	}
+	pushGap(&s.totalCPU)
+	pushGap(&s.totalMem)
+	pushGap(&s.totalRx)
+	pushGap(&s.totalTx)
+}
+
+func pushGap(r *Ring) {
+	if r.count > 0 {
+		r.Push(math.NaN())
+	}
+}
+
 // Observe records one poll. now is the time of this poll, shared by every sample.
 func (s *State) Observe(now time.Time, samples []Sample) Model {
 	if s.byID == nil {

@@ -160,3 +160,18 @@ func ashoreOnCopyDockerHost() {
 		copyStringToPasteboard(val)
 	}()
 }
+
+//export ashoreOnWillSleep
+func ashoreOnWillSleep() {
+	app.power.WillSleep()
+}
+
+//export ashoreOnDidWake
+func ashoreOnDidWake() {
+	app.power.DidWake()
+}
+
+//export ashoreOnWillPowerOff
+func ashoreOnWillPowerOff() {
+	app.power.WillPowerOff(app.stateDir())
+}

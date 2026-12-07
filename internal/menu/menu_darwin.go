@@ -32,6 +32,7 @@ type menuApp struct {
 	dir       string
 	lifecycle *lifecycleController
 	errors    *errorTracker
+	power     *powerState
 	wake      chan struct{}
 }
 
@@ -41,6 +42,10 @@ func newMenuApp() *menuApp {
 		wake:   make(chan struct{}, 1),
 	}
 	a.lifecycle = newLifecycleController(a.poke, a.errors)
+	a.power = &powerState{
+		poke: a.poke,
+		quit: a.lifecycle.Quit,
+	}
 	return a
 }
 
@@ -107,8 +112,13 @@ func sampleLoop(ctx context.Context, stateDir string) {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
-		model := takeSample(stateDir, &st, &client, &socket, &last)
-		publish(app.errors.Observe(model))
+		if poll, reset := app.power.PreparePoll(); poll {
+			if reset {
+				st.ResetBaseline()
+			}
+			model := takeSample(stateDir, &st, &client, &socket, &last)
+			publish(app.errors.Observe(model))
+		}
 		select {
 		case <-ctx.Done():
 			return
