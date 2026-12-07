@@ -187,7 +187,7 @@ static NSBezierPath *flukeMark(CGFloat x, CGFloat y) {
 }
 
 // Filled while the engine is up, outlined when it is stopped.
-void drawAshoreMark(NSRect rect, BOOL live) {
+void drawAshoreMark(NSRect rect, BOOL live, BOOL alert) {
 	CGFloat x = NSMinX(rect);
 	CGFloat y = NSMinY(rect);
 	NSColor *ink = [NSColor colorWithWhite:0 alpha:live ? 1 : 0.55];
@@ -212,6 +212,11 @@ void drawAshoreMark(NSRect rect, BOOL live) {
 	[surface moveToPoint:NSMakePoint(x + 11.85, water)];
 	[surface lineToPoint:NSMakePoint(x + 17.3, water)];
 	[surface stroke];
+
+	if (alert) {
+		[[NSColor colorWithWhite:0 alpha:1] setFill];
+		[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + 7.2, y + 13.2, 3.6, 3.6)] fill];
+	}
 }
 
 // The track carries a wash of its series color so each column reads as its
@@ -219,6 +224,59 @@ void drawAshoreMark(NSRect rect, BOOL live) {
 void drawTrack(NSRect rect, NSColor *color, CGFloat alpha) {
 	[[color colorWithAlphaComponent:alpha] setFill];
 	[[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
+}
+
+NSString *modelError(NSDictionary *model) {
+	if (![model isKindOfClass:[NSDictionary class]]) {
+		return nil;
+	}
+	id v = model[@"error"];
+	if (![v isKindOfClass:[NSString class]]) {
+		return nil;
+	}
+	NSString *s = [(NSString *)v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	return s.length > 0 ? s : nil;
+}
+
+CGFloat errorMessageHeight(NSString *msg) {
+	if (msg.length == 0) {
+		return 0;
+	}
+	CGFloat textWidth = kWidth - 2 * kPad - 2 * kErrorPadX;
+	NSFont *font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+	NSRect bounds = [msg boundingRectWithSize:NSMakeSize(textWidth, kErrorLineHeight * 2)
+					  options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+				       attributes:@{NSFontAttributeName: font}
+					  context:nil];
+	CGFloat h = ceil(NSHeight(bounds));
+	if (h < kErrorLineHeight) {
+		h = kErrorLineHeight;
+	}
+	if (h > kErrorLineHeight * 2) {
+		h = kErrorLineHeight * 2;
+	}
+	return h;
+}
+
+CGFloat errorBannerHeight(NSDictionary *model) {
+	NSString *msg = modelError(model);
+	if (msg == nil) {
+		return 0;
+	}
+	return kErrorPadY + errorMessageHeight(msg) + kErrorHintGap + kErrorHintHeight + kErrorPadY;
+}
+
+CGFloat errorSectionHeight(NSDictionary *model) {
+	CGFloat h = errorBannerHeight(model);
+	return h > 0 ? kErrorGap + h : 0;
+}
+
+NSRect errorBannerRect(NSDictionary *model) {
+	CGFloat h = errorBannerHeight(model);
+	if (h <= 0) {
+		return NSZeroRect;
+	}
+	return NSMakeRect(kPad, kPad + kHeader + kErrorGap, kWidth - 2 * kPad, h);
 }
 
 // rowsContentHeight is the drawn height of every row, or the empty-state line.
@@ -237,7 +295,7 @@ CGFloat rowsAreaHeight(NSDictionary *model) {
 }
 
 CGFloat panelHeight(NSDictionary *model) {
-	CGFloat h = kPad + kHeader + kPad;
+	CGFloat h = kPad + kHeader + errorSectionHeight(model) + kPad;
 	if ([model[@"state"] isEqualToString:@"running"]) {
 		h += kAfterHeader + kAgg + 8 + rowsAreaHeight(model);
 	}

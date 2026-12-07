@@ -34,6 +34,10 @@ func Preview(dir string) error {
 	if err != nil {
 		return err
 	}
+	errDoc, err := json.Marshal(errorFixture())
+	if err != nil {
+		return err
+	}
 	if err := render(running, filepath.Join(dir, "panel.png"), 0); err != nil {
 		return err
 	}
@@ -41,6 +45,9 @@ func Preview(dir string) error {
 		return err
 	}
 	if err := render(stopped, filepath.Join(dir, "stopped.png"), 0); err != nil {
+		return err
+	}
+	if err := render(errDoc, filepath.Join(dir, "error.png"), 1); err != nil {
 		return err
 	}
 	flat, err := json.Marshal(flatFixture())
@@ -53,7 +60,17 @@ func Preview(dir string) error {
 	if err := renderBar(running, filepath.Join(dir, "bar.png")); err != nil {
 		return err
 	}
-	return renderBar(stopped, filepath.Join(dir, "bar-stopped.png"))
+	if err := renderBar(stopped, filepath.Join(dir, "bar-stopped.png")); err != nil {
+		return err
+	}
+	return renderBar(errDoc, filepath.Join(dir, "bar-error.png"))
+}
+
+func errorFixture() series.Model {
+	return series.Model{
+		State: "stopped",
+		Error: "Start failed: engine exited before dockerd was ready; see ~/.ashore/engine.log",
+	}
 }
 
 func flatFixture() series.Model {
