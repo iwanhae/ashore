@@ -26,6 +26,8 @@ golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc h1:TS73t7x3KarrNd5qAipmspBDS
 golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc/go.mod h1:A+z0yzpGtvnG90cToK5n2tu8UJVP2XUATh+r+sfOOOc=
 golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 h1:s25oNkkt71YSVRWHJSL39tZCTzKKh7yuPQ43Y+Yeerk=
 golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1/go.mod h1:VuBSChp6hKKsNlZeim+zdYf6WqX/LiHrHn6IRHeBvM4=
+golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf h1:dTySm7R4Y3xsvh1JhRB0uqNeCSfpPCUuHw6BncOPYA8=
+golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf/go.mod h1:VuBSChp6hKKsNlZeim+zdYf6WqX/LiHrHn6IRHeBvM4=
 golang.org/x/mod v0.41.0 h1:qJmnOUb4YB+FsEuM3HcWucdZASCPGhsX6uljO6pog0c=
 golang.org/x/mod v0.41.0/go.mod h1:Ek9pY8RKWXwsWvd3rQiHYtMqkjSUV+s1Rj7j4H5Ur6o=
 golang.org/x/mod v0.43.0 h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
@@ -66,3 +68,5 @@ z.gfire.dev/gvx v0.31.10002026113001-0.20261206045536-2cf525dc5f44 h1:SxHOMmAOd2
 z.gfire.dev/gvx v0.31.10002026113001-0.20261206045536-2cf525dc5f44/go.mod h1:Ae6snxR/fDObKxZiqh/kWXBbS/9iFKmC4WTqtd218h4=
 z.gfire.dev/gvx v0.32.10002026113000 h1:gOpww/ZBxYsMaJombHejoZXxTm/GMSA1DlUmPFf5WoE=
 z.gfire.dev/gvx v0.32.10002026113000/go.mod h1:Ae6snxR/fDObKxZiqh/kWXBbS/9iFKmC4WTqtd218h4=
+z.gfire.dev/gvx v0.34.10012026113000 h1:OS7/QKv0ghGMiPYpyclYg7SA1HwjET421kDcykMrRSs=
+z.gfire.dev/gvx v0.34.10012026113000/go.mod h1:Ae6snxR/fDObKxZiqh/kWXBbS/9iFKmC4WTqtd218h4=

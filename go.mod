@@ -2,7 +2,7 @@ module ashore
 
 go 1.27.4
 
-require z.gfire.dev/gvx v0.32.10002026113000
+require z.gfire.dev/gvx v0.34.10012026113000
 
 require (
 	github.com/distribution/reference v0.6.0 // indirect
@@ -12,7 +12,7 @@ require (
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	golang.org/x/arch v0.33.0 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
+	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
