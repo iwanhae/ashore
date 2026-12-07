@@ -33,6 +33,7 @@ type menuApp struct {
 	lifecycle *lifecycleController
 	errors    *errorTracker
 	power     *powerState
+	context   *contextTracker
 	wake      chan struct{}
 }
 
@@ -41,7 +42,8 @@ func newMenuApp() *menuApp {
 		errors: &errorTracker{},
 		wake:   make(chan struct{}, 1),
 	}
-	a.lifecycle = newLifecycleController(a.poke, a.errors)
+	a.context = newContextTracker(publishContext)
+	a.lifecycle = newLifecycleController(a.poke, a.errors, a.context)
 	a.power = &powerState{
 		poke: a.poke,
 		quit: a.lifecycle.Quit,
@@ -116,6 +118,7 @@ func sampleLoop(ctx context.Context, stateDir string) {
 			if reset {
 				st.ResetBaseline()
 			}
+			app.context.RefreshAsync(stateDir)
 			model := takeSample(stateDir, &st, &client, &socket, &last)
 			publish(app.errors.Observe(model))
 		}
@@ -171,4 +174,10 @@ func publish(model series.Model) {
 	cstr := C.CString(string(buf))
 	defer C.free(unsafe.Pointer(cstr))
 	C.AshoreMenuApply(cstr)
+}
+
+func publishContext(payload string) {
+	cstr := C.CString(payload)
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuApplyContext(cstr)
 }

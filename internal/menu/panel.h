@@ -5,6 +5,7 @@ void AshoreMenuInit(void);
 void AshoreMenuRun(void);
 void AshoreMenuStop(void);
 void AshoreMenuApply(const char *json);
+void AshoreMenuApplyContext(const char *json);
 void AshoreMenuOpenPath(const char *path);
 void AshoreMenuRevealPath(const char *path);
 void AshoreMenuCopyString(const char *text);
@@ -24,6 +25,7 @@ extern void ashoreOnCopyDockerHost(void);
 extern void ashoreOnWillSleep(void);
 extern void ashoreOnDidWake(void);
 extern void ashoreOnWillPowerOff(void);
+extern void ashoreOnUseContext(void);
 
 extern void ashoreOnContainerStop(const char *id);
 extern void ashoreOnContainerRestart(const char *id);
