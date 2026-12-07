@@ -18,15 +18,18 @@ import (
 	"unsafe"
 
 	"ashore/internal/config"
-	"ashore/internal/dockerctx"
 	"ashore/internal/supervisor"
 )
 
-func newLifecycleController(poke func()) *lifecycleController {
+func newLifecycleController(poke func(), ctxTracker *contextTracker) *lifecycleController {
 	return &lifecycleController{
 		startTimeout: 15 * time.Minute,
 		ensureEngine: supervisor.EnsureEngine,
-		ensureCtx:    ensureDockerContext,
+		ensureCtx: func(dir string) {
+			if err := ctxTracker.UseAshore(dir); err != nil {
+				fmt.Fprintf(os.Stderr, "ashore: configure docker context: %v\n", err)
+			}
+		},
 		stopEngine: func(dir string) error {
 			_, _, err := supervisor.StopEngine(dir, false)
 			return err
@@ -42,17 +45,6 @@ func newLifecycleController(poke func()) *lifecycleController {
 		logf: func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, format, args...)
 		},
-	}
-}
-
-func ensureDockerContext(dir string) {
-	cfg, err := config.Load(dir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ashore: load config: %v\n", err)
-		return
-	}
-	if _, err := dockerctx.Ensure(cfg.Socket); err != nil {
-		fmt.Fprintf(os.Stderr, "ashore: configure docker context: %v\n", err)
 	}
 }
 
@@ -145,5 +137,15 @@ func ashoreOnCopyDockerHost() {
 			return
 		}
 		copyStringToPasteboard(val)
+	}()
+}
+
+//export ashoreOnUseContext
+func ashoreOnUseContext() {
+	dir := app.stateDir()
+	go func() {
+		if err := app.context.UseAshore(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "ashore: use docker context: %v\n", err)
+		}
 	}()
 }
