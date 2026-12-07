@@ -144,6 +144,7 @@ void AshoreMenuInit(void) {
 		gItem.button.target = gToggle;
 		gItem.button.action = @selector(toggle:);
 		ashoreWatchStatusItemRightClicks();
+		ashoreWatchPowerNotifications();
 	}
 }
 

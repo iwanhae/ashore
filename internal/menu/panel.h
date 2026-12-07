@@ -21,3 +21,6 @@ extern void ashoreOnOpenEngineLog(void);
 extern void ashoreOnOpenConfig(void);
 extern void ashoreOnRevealStateFolder(void);
 extern void ashoreOnCopyDockerHost(void);
+extern void ashoreOnWillSleep(void);
+extern void ashoreOnDidWake(void);
+extern void ashoreOnWillPowerOff(void);

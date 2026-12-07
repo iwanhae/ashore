@@ -117,3 +117,138 @@ func TestObservePortsWithMissingSamples(t *testing.T) {
 		t.Fatalf("cleared ports = %v, want empty", m.Rows[0].Ports)
 	}
 }
+
+func TestResetBaselinePreservesHistoryInsertsGapAndResetsDeltas(t *testing.T) {
+	var s State
+	t0 := time.Unix(0, 0)
+
+	// Two pre-sleep observations establish both rate and gauge histories.
+	s.Observe(t0, []Sample{{
+		ID: "a", Name: "web",
+		CPUTotal: 1000, SysTotal: 5000, Online: 2,
+		Mem: 18 << 20, MemOK: true,
+		Rx: 100, Tx: 40, NetOK: true,
+	}})
+	pre := s.Observe(t0.Add(3*time.Second), []Sample{{
+		ID: "a", Name: "web",
+		CPUTotal: 1000 + 5e8, SysTotal: 5000 + 1e9, Online: 2,
+		Mem: 20 << 20, MemOK: true,
+		Rx: 100 + 3000, Tx: 40 + 600, NetOK: true,
+	}})
+	if pre.Total.CPU != "100%" || pre.Rows[0].Rx != "1000 B/s" || pre.Rows[0].Tx != "200 B/s" {
+		t.Fatalf("pre-sleep = %+v row = %+v", pre.Total, pre.Rows[0])
+	}
+
+	// Simulate waking from a 4-hour sleep.
+	s.ResetBaseline()
+
+	// First post-wake observation has a huge cumulative counter jump across sleep.
+	// ResetBaseline must prevent computing a rate across the sleep interval.
+	tWake := t0.Add(4 * time.Hour)
+	wake1 := s.Observe(tWake, []Sample{{
+		ID: "a", Name: "web",
+		CPUTotal: 1000 + 5e8 + 9e11, SysTotal: 5000 + 1e9 + 1e12, Online: 2,
+		Mem: 22 << 20, MemOK: true,
+		Rx: 100 + 3000 + 9e9, Tx: 40 + 600 + 3e9, NetOK: true,
+	}})
+	if wake1.Total.CPU != "—" || wake1.Total.Rx != "—" || wake1.Total.Tx != "—" {
+		t.Fatalf("wake1 rates should be cleared, got %+v", wake1.Total)
+	}
+	if wake1.Total.Mem != "22 MB" || wake1.Rows[0].Mem != "22 MB" {
+		t.Fatalf("wake1 mem = total %s row %s, want 22 MB", wake1.Total.Mem, wake1.Rows[0].Mem)
+	}
+	if wake1.Rows[0].CPU != "—" || wake1.Rows[0].Rx != "—" || wake1.Rows[0].Tx != "—" {
+		t.Fatalf("wake1 row rates should be cleared, got %+v", wake1.Rows[0])
+	}
+
+	// History slots at wake1 (4 entries pushed: obs1, obs2, gap, wake1):
+	// index 96 = obs1, 97 = obs2, 98 = gap (nil), 99 = wake1.
+	if wake1.Total.MemH[96] != float64(18<<20) || wake1.Total.MemH[97] != float64(20<<20) ||
+		wake1.Total.MemH[98] != nil || wake1.Total.MemH[99] != float64(22<<20) {
+		t.Fatalf("total memH tail = %v", wake1.Total.MemH[96:])
+	}
+	if wake1.Rows[0].MemH[96] != float64(18<<20) || wake1.Rows[0].MemH[97] != float64(20<<20) ||
+		wake1.Rows[0].MemH[98] != nil || wake1.Rows[0].MemH[99] != float64(22<<20) {
+		t.Fatalf("row memH tail = %v", wake1.Rows[0].MemH[96:])
+	}
+	if wake1.Total.CPUH[97] != float64(100) || wake1.Total.CPUH[98] != nil || wake1.Total.CPUH[99] != nil {
+		t.Fatalf("total cpuH tail = %v", wake1.Total.CPUH[96:])
+	}
+	if wake1.Rows[0].RxH[97] != float64(1000) || wake1.Rows[0].RxH[98] != nil || wake1.Rows[0].RxH[99] != nil {
+		t.Fatalf("row rxH tail = %v", wake1.Rows[0].RxH[96:])
+	}
+	if wake1.Rows[0].TxH[97] != float64(200) || wake1.Rows[0].TxH[98] != nil || wake1.Rows[0].TxH[99] != nil {
+		t.Fatalf("row txH tail = %v", wake1.Rows[0].TxH[96:])
+	}
+
+	// Second post-wake observation computes accurate deltas over the 3-second post-wake interval.
+	wake2 := s.Observe(tWake.Add(3*time.Second), []Sample{{
+		ID: "a", Name: "web",
+		CPUTotal: 1000 + 5e8 + 9e11 + 2.5e8, SysTotal: 5000 + 1e9 + 1e12 + 1e9, Online: 2,
+		Mem: 24 << 20, MemOK: true,
+		Rx: 100 + 3000 + 9e9 + 1500, Tx: 40 + 600 + 3e9 + 900, NetOK: true,
+	}})
+	// (2.5e8 / 1e9) * 2 CPUs * 100 = 50%
+	if wake2.Total.CPU != "50%" || wake2.Rows[0].CPU != "50%" {
+		t.Fatalf("wake2 cpu = total %s row %s, want 50%%", wake2.Total.CPU, wake2.Rows[0].CPU)
+	}
+	if wake2.Total.Rx != "500 B/s" || wake2.Total.Tx != "300 B/s" {
+		t.Fatalf("wake2 total net = %s %s, want 500 B/s 300 B/s", wake2.Total.Rx, wake2.Total.Tx)
+	}
+	if wake2.Rows[0].Rx != "500 B/s" || wake2.Rows[0].Tx != "300 B/s" {
+		t.Fatalf("wake2 row net = %s %s, want 500 B/s 300 B/s", wake2.Rows[0].Rx, wake2.Rows[0].Tx)
+	}
+
+	// Verify prior history, sleep gap, and new post-wake rates coexist in order:
+	// 95 = obs1, 96 = obs2, 97 = gap, 98 = wake1, 99 = wake2.
+	if wake2.Total.CPUH[96] != float64(100) || wake2.Total.CPUH[97] != nil ||
+		wake2.Total.CPUH[98] != nil || wake2.Total.CPUH[99] != float64(50) {
+		t.Fatalf("wake2 total cpuH tail = %v", wake2.Total.CPUH[95:])
+	}
+	if wake2.Rows[0].CPUH[96] != float64(100) || wake2.Rows[0].CPUH[97] != nil ||
+		wake2.Rows[0].CPUH[98] != nil || wake2.Rows[0].CPUH[99] != float64(50) {
+		t.Fatalf("wake2 row cpuH tail = %v", wake2.Rows[0].CPUH[95:])
+	}
+	if wake2.Total.MemH[95] != float64(18<<20) || wake2.Total.MemH[96] != float64(20<<20) ||
+		wake2.Total.MemH[97] != nil || wake2.Total.MemH[98] != float64(22<<20) || wake2.Total.MemH[99] != float64(24<<20) {
+		t.Fatalf("wake2 total memH tail = %v", wake2.Total.MemH[95:])
+	}
+	if wake2.Total.RxH[96] != float64(1000) || wake2.Total.RxH[97] != nil ||
+		wake2.Total.RxH[98] != nil || wake2.Total.RxH[99] != float64(500) {
+		t.Fatalf("wake2 total rxH tail = %v", wake2.Total.RxH[95:])
+	}
+	if wake2.Total.TxH[96] != float64(200) || wake2.Total.TxH[97] != nil ||
+		wake2.Total.TxH[98] != nil || wake2.Total.TxH[99] != float64(300) {
+		t.Fatalf("wake2 total txH tail = %v", wake2.Total.TxH[95:])
+	}
+}
+
+func TestResetBaselineOnEmptyStateIsNoOp(t *testing.T) {
+	var s State
+	s.ResetBaseline()
+	if s.totalCPU.count != 0 || s.totalMem.count != 0 || s.totalRx.count != 0 || s.totalTx.count != 0 {
+		t.Fatalf("empty state gained samples after ResetBaseline: counts = %d %d %d %d",
+			s.totalCPU.count, s.totalMem.count, s.totalRx.count, s.totalTx.count)
+	}
+}
+
+func TestResetBaselineWithZeroContainersInsertsTotalGap(t *testing.T) {
+	var s State
+	t0 := time.Unix(0, 0)
+	s.Observe(t0, nil)
+	s.ResetBaseline()
+	m := s.Observe(t0.Add(time.Hour), nil)
+	// 97 = pre-sleep 0, 98 = gap (nil), 99 = post-wake 0.
+	if m.Total.CPUH[97] != float64(0) || m.Total.CPUH[98] != nil || m.Total.CPUH[99] != float64(0) {
+		t.Fatalf("total cpuH tail = %v", m.Total.CPUH[97:])
+	}
+	if m.Total.MemH[97] != float64(0) || m.Total.MemH[98] != nil || m.Total.MemH[99] != float64(0) {
+		t.Fatalf("total memH tail = %v", m.Total.MemH[97:])
+	}
+	if m.Total.RxH[97] != float64(0) || m.Total.RxH[98] != nil || m.Total.RxH[99] != float64(0) {
+		t.Fatalf("total rxH tail = %v", m.Total.RxH[97:])
+	}
+	if m.Total.TxH[97] != float64(0) || m.Total.TxH[98] != nil || m.Total.TxH[99] != float64(0) {
+		t.Fatalf("total txH tail = %v", m.Total.TxH[97:])
+	}
+}

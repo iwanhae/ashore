@@ -92,3 +92,4 @@ void ashorePlaceWindow(void);
 void ashoreShowPanel(void);
 void ashoreShowContextMenu(void);
 void ashoreWatchStatusItemRightClicks(void);
+void ashoreWatchPowerNotifications(void);
