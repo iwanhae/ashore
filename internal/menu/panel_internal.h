@@ -90,6 +90,8 @@ void ashoreEnsureApp(void);
 void ashoreClosePanel(void);
 void ashorePlaceWindow(void);
 void ashoreShowPanel(void);
+void ashoreBeginPopupMenu(void);
+void ashoreEndPopupMenu(void);
 void ashoreShowContextMenu(void);
 void ashoreWatchStatusItemRightClicks(void);
 void ashoreWatchPowerNotifications(void);

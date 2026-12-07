@@ -51,10 +51,17 @@ static void openPortURL(uint16_t port) {
 	ashoreClosePanel();
 }
 
-static void copyPortURL(uint16_t port) {
+static void copyStringToPasteboard(NSString *s) {
+	if (s.length == 0) {
+		return;
+	}
 	NSPasteboard *pb = [NSPasteboard generalPasteboard];
 	[pb clearContents];
-	[pb setString:portURLString(port) forType:NSPasteboardTypeString];
+	[pb setString:s forType:NSPasteboardTypeString];
+}
+
+static void copyPortURL(uint16_t port) {
+	copyStringToPasteboard(portURLString(port));
 }
 
 @interface AshoreRowsView (PortActions)
@@ -99,7 +106,7 @@ static void copyPortURL(uint16_t port) {
 
 @end
 
-@interface AshoreRowsView () {
+@interface AshoreRowsView () <NSMenuDelegate> {
 	NSArray *_rows;
 	NSMutableArray<AshorePortHit *> *_portHits;
 	NSMutableArray<NSNumber *> *_rowNameWidths;
@@ -110,6 +117,7 @@ static void copyPortURL(uint16_t port) {
 	uint64_t _copiedGen;
 	BOOL _pointingCursor;
 	BOOL _overflowMenuOpen;
+	BOOL _contextMenuOpen;
 }
 @end
 
@@ -297,8 +305,27 @@ static void copyPortURL(uint16_t port) {
 	}
 }
 
+- (BOOL)isMenuOpen {
+	return _overflowMenuOpen || _contextMenuOpen;
+}
+
+- (void)menuWillOpen:(NSMenu *)menu {
+	(void)menu;
+	_contextMenuOpen = YES;
+	ashoreBeginPopupMenu();
+	[self applyCursorForHover:NO];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+	(void)menu;
+	_contextMenuOpen = NO;
+	ashoreEndPopupMenu();
+	[self syncHoverToCurrentMouse];
+	[self setNeedsDisplay:YES];
+}
+
 - (void)syncHoverToCurrentMouse {
-	if (_overflowMenuOpen) {
+	if ([self isMenuOpen]) {
 		return;
 	}
 	if (self.window == nil || !self.window.visible) {
@@ -312,7 +339,7 @@ static void copyPortURL(uint16_t port) {
 }
 
 - (void)mouseEntered:(NSEvent *)event {
-	if (_overflowMenuOpen) {
+	if ([self isMenuOpen]) {
 		return;
 	}
 	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
@@ -320,7 +347,7 @@ static void copyPortURL(uint16_t port) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
-	if (_overflowMenuOpen) {
+	if ([self isMenuOpen]) {
 		return;
 	}
 	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
@@ -329,7 +356,7 @@ static void copyPortURL(uint16_t port) {
 
 - (void)mouseExited:(NSEvent *)event {
 	(void)event;
-	if (_overflowMenuOpen) {
+	if ([self isMenuOpen]) {
 		return;
 	}
 	[self setHoveredIndex:NSNotFound redraw:YES];
@@ -447,6 +474,7 @@ static void copyPortURL(uint16_t port) {
 	}
 	NSMenu *menu = [[NSMenu alloc] init];
 	menu.autoenablesItems = NO;
+	menu.delegate = self;
 	for (NSNumber *portNum in hit.allPorts) {
 		uint16_t p = [portNum unsignedShortValue];
 		if (p == 0) {
@@ -515,6 +543,164 @@ static void copyPortURL(uint16_t port) {
 		return;
 	}
 	copyPortURL(port);
+}
+
+- (NSUInteger)rowIndexAtPoint:(NSPoint)pt {
+	if (![_rows isKindOfClass:[NSArray class]] || _rows.count == 0) {
+		return NSNotFound;
+	}
+	if (!NSPointInRect(pt, self.visibleRect) || pt.y < 0) {
+		return NSNotFound;
+	}
+	NSUInteger idx = (NSUInteger)floor(pt.y / kRow);
+	if (idx >= _rows.count) {
+		return NSNotFound;
+	}
+	return idx;
+}
+
+- (NSMenu *)contextMenuForRowAtIndex:(NSUInteger)idx {
+	if (![_rows isKindOfClass:[NSArray class]] || idx >= _rows.count) {
+		return nil;
+	}
+	NSDictionary *row = _rows[idx];
+	if (![row isKindOfClass:[NSDictionary class]]) {
+		return nil;
+	}
+	NSString *name = [row[@"name"] isKindOfClass:[NSString class]] ? row[@"name"] : @"";
+	NSString *cid = [row[@"id"] isKindOfClass:[NSString class]] ? row[@"id"] : @"";
+	NSString *headerTitle = name.length > 0 ? name : (cid.length > 0 ? cid : @"Container");
+	BOOL hasID = cid.length > 0;
+
+	NSMenu *menu = [[NSMenu alloc] init];
+	menu.autoenablesItems = NO;
+	menu.delegate = self;
+
+	NSMenuItem *header = [[NSMenuItem alloc] initWithTitle:headerTitle
+							action:nil
+						 keyEquivalent:@""];
+	header.enabled = NO;
+	[menu addItem:header];
+	[menu addItem:[NSMenuItem separatorItem]];
+
+	NSMenuItem *copyName = [[NSMenuItem alloc] initWithTitle:@"Copy Name"
+							  action:@selector(copyContainerNameFromMenu:)
+						   keyEquivalent:@""];
+	copyName.target = self;
+	copyName.representedObject = [name copy];
+	copyName.enabled = name.length > 0;
+	[menu addItem:copyName];
+
+	if (hasID) {
+		NSMenuItem *copyID = [[NSMenuItem alloc] initWithTitle:@"Copy Container ID"
+								action:@selector(copyContainerIDFromMenu:)
+							 keyEquivalent:@""];
+		copyID.target = self;
+		copyID.representedObject = [cid copy];
+		[menu addItem:copyID];
+	}
+
+	NSMenuItem *logsItem = [[NSMenuItem alloc] initWithTitle:@"Open Logs in Terminal"
+							  action:@selector(openContainerLogsFromMenu:)
+						   keyEquivalent:@""];
+	logsItem.target = self;
+	logsItem.representedObject = [cid copy];
+	logsItem.enabled = hasID;
+	[menu addItem:logsItem];
+
+	NSMenuItem *shellItem = [[NSMenuItem alloc] initWithTitle:@"Open Shell in Terminal"
+							   action:@selector(openContainerShellFromMenu:)
+						    keyEquivalent:@""];
+	shellItem.target = self;
+	shellItem.representedObject = [cid copy];
+	shellItem.enabled = hasID;
+	[menu addItem:shellItem];
+
+	[menu addItem:[NSMenuItem separatorItem]];
+
+	NSMenuItem *restartItem = [[NSMenuItem alloc] initWithTitle:@"Restart Container"
+							     action:@selector(restartContainerFromMenu:)
+						      keyEquivalent:@""];
+	restartItem.target = self;
+	restartItem.representedObject = [cid copy];
+	restartItem.enabled = hasID;
+	[menu addItem:restartItem];
+
+	NSMenuItem *stopItem = [[NSMenuItem alloc] initWithTitle:@"Stop Container"
+							  action:@selector(stopContainerFromMenu:)
+						   keyEquivalent:@""];
+	stopItem.target = self;
+	stopItem.representedObject = [cid copy];
+	stopItem.enabled = hasID;
+	[menu addItem:stopItem];
+
+	return menu;
+}
+
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+	if (event == nil) {
+		return nil;
+	}
+	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+	NSUInteger idx = [self rowIndexAtPoint:pt];
+	if (idx == NSNotFound) {
+		return nil;
+	}
+	return [self contextMenuForRowAtIndex:idx];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+	NSMenu *menu = [self menuForEvent:event];
+	if (menu == nil) {
+		[super rightMouseDown:event];
+		return;
+	}
+	[self setHoveredIndex:NSNotFound redraw:YES];
+	[NSMenu popUpContextMenu:menu withEvent:event forView:self];
+}
+
+- (void)copyContainerNameFromMenu:(NSMenuItem *)sender {
+	NSString *name = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+	copyStringToPasteboard(name);
+}
+
+- (void)copyContainerIDFromMenu:(NSMenuItem *)sender {
+	NSString *cid = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+	copyStringToPasteboard(cid);
+}
+
+- (void)openContainerLogsFromMenu:(NSMenuItem *)sender {
+	NSString *cid = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+	if (cid.length == 0) {
+		return;
+	}
+	ashoreOnContainerLogs([cid UTF8String]);
+	ashoreClosePanel();
+}
+
+- (void)openContainerShellFromMenu:(NSMenuItem *)sender {
+	NSString *cid = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+	if (cid.length == 0) {
+		return;
+	}
+	ashoreOnContainerShell([cid UTF8String]);
+	ashoreClosePanel();
+}
+
+- (void)restartContainerFromMenu:(NSMenuItem *)sender {
+	NSString *cid = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+	if (cid.length == 0) {
+		return;
+	}
+	ashoreOnContainerRestart([cid UTF8String]);
+}
+
+- (void)stopContainerFromMenu:(NSMenuItem *)sender {
+	NSString *cid = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+	if (cid.length == 0) {
+		return;
+	}
+	ashoreOnContainerStop([cid UTF8String]);
 }
 
 - (void)drawPortBadgeAtIndex:(NSUInteger)idx dark:(BOOL)dark font:(NSFont *)font {

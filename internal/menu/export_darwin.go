@@ -5,8 +5,11 @@ package menu
 /*
 #cgo CFLAGS: -fobjc-arc
 #cgo LDFLAGS: -framework Cocoa
-#include "panel.h"
 #include <stdlib.h>
+void AshoreMenuStop(void);
+void AshoreMenuOpenPath(const char *path);
+void AshoreMenuRevealPath(const char *path);
+void AshoreMenuCopyString(const char *text);
 */
 import "C"
 
@@ -68,6 +71,10 @@ func ensureDockerContext(dir string) {
 		fmt.Fprintf(os.Stderr, "ashore: configure docker context: %v\n", err)
 	}
 }
+
+var containerActions = newContainerActionController(func() {
+	app.poke()
+})
 
 //export ashoreOnStart
 func ashoreOnStart() {
@@ -174,4 +181,36 @@ func ashoreOnDidWake() {
 //export ashoreOnWillPowerOff
 func ashoreOnWillPowerOff() {
 	app.power.WillPowerOff(app.stateDir())
+}
+
+//export ashoreOnContainerStop
+func ashoreOnContainerStop(id *C.char) {
+	if id == nil {
+		return
+	}
+	containerActions.Stop(app.stateDir(), C.GoString(id))
+}
+
+//export ashoreOnContainerRestart
+func ashoreOnContainerRestart(id *C.char) {
+	if id == nil {
+		return
+	}
+	containerActions.Restart(app.stateDir(), C.GoString(id))
+}
+
+//export ashoreOnContainerLogs
+func ashoreOnContainerLogs(id *C.char) {
+	if id == nil {
+		return
+	}
+	containerActions.OpenLogs(C.GoString(id))
+}
+
+//export ashoreOnContainerShell
+func ashoreOnContainerShell(id *C.char) {
+	if id == nil {
+		return
+	}
+	containerActions.OpenShell(C.GoString(id))
 }
