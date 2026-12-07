@@ -24,3 +24,8 @@ extern void ashoreOnCopyDockerHost(void);
 extern void ashoreOnWillSleep(void);
 extern void ashoreOnDidWake(void);
 extern void ashoreOnWillPowerOff(void);
+
+extern void ashoreOnContainerStop(const char *id);
+extern void ashoreOnContainerRestart(const char *id);
+extern void ashoreOnContainerLogs(const char *id);
+extern void ashoreOnContainerShell(const char *id);

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +24,6 @@ func NewClient(socket string) *Client {
 	return &Client{
 		socket: socket,
 		http: &http.Client{
-			Timeout: statsTimeout,
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
@@ -118,8 +118,10 @@ type ref struct {
 }
 
 func (c *Client) list(ctx context.Context) ([]ref, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, statsTimeout)
+	defer cancel()
 	var body []listed
-	if err := c.get(ctx, "/containers/json", &body); err != nil {
+	if err := c.get(reqCtx, "/containers/json", &body); err != nil {
 		return nil, err
 	}
 	out := make([]ref, 0, len(body))
@@ -188,6 +190,43 @@ func memoryUsage(usage float64, stats map[string]float64) float64 {
 		return usage - v
 	}
 	return usage
+}
+
+// StopContainer stops a running container via the Docker Engine API.
+func (c *Client) StopContainer(ctx context.Context, id string) error {
+	if id == "" {
+		return fmt.Errorf("docker stop: container id is empty")
+	}
+	return c.post(ctx, "/containers/"+url.PathEscape(id)+"/stop")
+}
+
+// RestartContainer restarts a container via the Docker Engine API.
+func (c *Client) RestartContainer(ctx context.Context, id string) error {
+	if id == "" {
+		return fmt.Errorf("docker restart: container id is empty")
+	}
+	return c.post(ctx, "/containers/"+url.PathEscape(id)+"/restart")
+}
+
+func (c *Client) post(ctx context.Context, path string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker"+path, nil)
+	if err != nil {
+		return err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 256))
+		return nil
+	}
+	snippet, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+	if msg := strings.TrimSpace(string(snippet)); msg != "" {
+		return fmt.Errorf("docker %s: %s: %s", path, res.Status, msg)
+	}
+	return fmt.Errorf("docker %s: %s", path, res.Status)
 }
 
 func (c *Client) get(ctx context.Context, path string, dest any) error {

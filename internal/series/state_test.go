@@ -1,6 +1,7 @@
 package series
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -250,5 +251,40 @@ func TestResetBaselineWithZeroContainersInsertsTotalGap(t *testing.T) {
 	}
 	if m.Total.TxH[97] != float64(0) || m.Total.TxH[98] != nil || m.Total.TxH[99] != float64(0) {
 		t.Fatalf("total txH tail = %v", m.Total.TxH[97:])
+	}
+}
+
+func TestObservePopulatesAndSerializesRowID(t *testing.T) {
+	var s State
+	m := s.Observe(time.Unix(0, 0), []Sample{
+		{ID: "def4567890ab", Name: "web", Mem: 20, MemOK: true},
+		{ID: "abc123456789", Name: "web", Mem: 10, MemOK: true},
+	})
+	if len(m.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(m.Rows))
+	}
+	if m.Rows[0].ID != "abc123456789" || m.Rows[1].ID != "def4567890ab" {
+		t.Fatalf("row IDs = [%q %q], want [abc123456789 def4567890ab]", m.Rows[0].ID, m.Rows[1].ID)
+	}
+	if m.Total.ID != "" {
+		t.Fatalf("Total.ID = %q, want empty", m.Total.ID)
+	}
+
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal model: %v", err)
+	}
+	var doc struct {
+		Total map[string]any   `json:"total"`
+		Rows  []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal model: %v", err)
+	}
+	if _, ok := doc.Total["id"]; ok {
+		t.Fatalf("total JSON should omit empty id, got %v", doc.Total["id"])
+	}
+	if len(doc.Rows) != 2 || doc.Rows[0]["id"] != "abc123456789" || doc.Rows[1]["id"] != "def4567890ab" {
+		t.Fatalf("rows JSON IDs = %+v", doc.Rows)
 	}
 }

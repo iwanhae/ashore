@@ -375,3 +375,146 @@ func TestPollFetchesStatsInParallel(t *testing.T) {
 		}
 	}
 }
+
+func TestStopAndRestartContainer(t *testing.T) {
+	tests := []struct {
+		name       string
+		action     string
+		id         string
+		status     int
+		body       string
+		wantPath   string
+		wantErr    bool
+		wantSubstr string
+	}{
+		{
+			name:     "stop 204 no content",
+			action:   "stop",
+			id:       "abc123def456",
+			status:   http.StatusNoContent,
+			wantPath: "/containers/abc123def456/stop",
+		},
+		{
+			name:     "stop 304 not modified",
+			action:   "stop",
+			id:       "abc123def456",
+			status:   http.StatusNotModified,
+			wantPath: "/containers/abc123def456/stop",
+		},
+		{
+			name:       "stop 404 error",
+			action:     "stop",
+			id:         "missing",
+			status:     http.StatusNotFound,
+			body:       `{"message":"No such container: missing"}`,
+			wantPath:   "/containers/missing/stop",
+			wantErr:    true,
+			wantSubstr: "No such container",
+		},
+		{
+			name:       "stop 500 empty body",
+			action:     "stop",
+			id:         "boom",
+			status:     http.StatusInternalServerError,
+			wantPath:   "/containers/boom/stop",
+			wantErr:    true,
+			wantSubstr: "500 Internal Server Error",
+		},
+		{
+			name:     "restart 204 no content",
+			action:   "restart",
+			id:       "abc123def456",
+			status:   http.StatusNoContent,
+			wantPath: "/containers/abc123def456/restart",
+		},
+		{
+			name:     "restart 304 not modified",
+			action:   "restart",
+			id:       "abc123def456",
+			status:   http.StatusNotModified,
+			wantPath: "/containers/abc123def456/restart",
+		},
+		{
+			name:       "restart 404 error",
+			action:     "restart",
+			id:         "missing",
+			status:     http.StatusNotFound,
+			body:       `{"message":"No such container"}`,
+			wantPath:   "/containers/missing/restart",
+			wantErr:    true,
+			wantSubstr: "404 Not Found",
+		},
+		{
+			name:     "escapes container id path segment",
+			action:   "stop",
+			id:       "a/b?x=1",
+			status:   http.StatusNoContent,
+			wantPath: "/containers/a%2Fb%3Fx=1/stop",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var called atomic.Int32
+			c := &Client{
+				http: &http.Client{
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						called.Add(1)
+						if r.Method != http.MethodPost {
+							t.Errorf("method = %s, want POST", r.Method)
+						}
+						if r.URL.EscapedPath() != tc.wantPath {
+							t.Errorf("path = %q, want %q", r.URL.EscapedPath(), tc.wantPath)
+						}
+						if r.URL.RawQuery != "" {
+							t.Errorf("raw query = %q, want empty", r.URL.RawQuery)
+						}
+						return jsonResponse(tc.status, tc.body), nil
+					}),
+				},
+			}
+			var err error
+			if tc.action == "stop" {
+				err = c.StopContainer(context.Background(), tc.id)
+			} else {
+				err = c.RestartContainer(context.Background(), tc.id)
+			}
+			if called.Load() != 1 {
+				t.Fatalf("HTTP calls = %d, want 1", called.Load())
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
+				if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+					t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantSubstr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+
+	t.Run("empty container id fails before HTTP", func(t *testing.T) {
+		var called atomic.Int32
+		c := &Client{
+			http: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					called.Add(1)
+					return jsonResponse(http.StatusNoContent, ""), nil
+				}),
+			},
+		}
+		if err := c.StopContainer(context.Background(), ""); err == nil {
+			t.Fatal("StopContainer(\"\") = nil, want error")
+		}
+		if err := c.RestartContainer(context.Background(), ""); err == nil {
+			t.Fatal("RestartContainer(\"\") = nil, want error")
+		}
+		if called.Load() != 0 {
+			t.Fatalf("HTTP calls = %d, want 0", called.Load())
+		}
+	})
+}

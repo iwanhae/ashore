@@ -5,6 +5,17 @@ NSStatusItem *gItem;
 NSPanel *gWindow;
 static id gLocalMonitor;
 static id gGlobalMonitor;
+static NSInteger gPopupMenuDepth;
+
+void ashoreBeginPopupMenu(void) {
+	gPopupMenuDepth++;
+}
+
+void ashoreEndPopupMenu(void) {
+	if (gPopupMenuDepth > 0) {
+		gPopupMenuDepth--;
+	}
+}
 
 void ashoreEnsureApp(void) {
 	[NSApplication sharedApplication];
@@ -58,6 +69,9 @@ static void watchOutsideClicks(void) {
 	}
 	gLocalMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
 							      handler:^NSEvent *(NSEvent *event) {
+								if (gPopupMenuDepth > 0) {
+									return event;
+								}
 								if (event.window == gWindow || event.window == gItem.button.window) {
 									return event;
 								}
@@ -67,6 +81,9 @@ static void watchOutsideClicks(void) {
 	gGlobalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
 								 handler:^(NSEvent *event) {
 								   (void)event;
+								   if (gPopupMenuDepth > 0) {
+									   return;
+								   }
 								   ashoreClosePanel();
 								 }];
 }

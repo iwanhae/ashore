@@ -30,6 +30,7 @@ type Model struct {
 
 // Row is one line of current values plus 100-point histories.
 type Row struct {
+	ID    string   `json:"id,omitempty"`
 	Name  string   `json:"name,omitempty"`
 	CPU   string   `json:"cpu"`
 	Mem   string   `json:"mem"`
@@ -220,7 +221,7 @@ func (s *State) Observe(now time.Time, samples []Sample) Model {
 	})
 	rows := make([]Row, 0, len(ids))
 	for _, id := range ids {
-		rows = append(rows, rowFrom(s.byID[id]))
+		rows = append(rows, rowFrom(id, s.byID[id]))
 	}
 	return Model{
 		State: "running",
@@ -246,12 +247,13 @@ func pushSum(r *Ring, v float64, ok bool) {
 	r.Push(math.NaN())
 }
 
-func rowFrom(tr *track) Row {
+func rowFrom(id string, tr *track) Row {
 	cpu, cpuOK := last(tr.cpu)
 	mem, memOK := last(tr.mem)
 	rx, rxOK := last(tr.rx)
 	tx, txOK := last(tr.tx)
 	return Row{
+		ID:    id,
 		Name:  tr.name,
 		CPU:   formatPercent(cpu, cpuOK),
 		Mem:   formatBytes(mem, memOK),
