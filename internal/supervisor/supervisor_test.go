@@ -3,6 +3,7 @@ package supervisor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"ashore/internal/autostart"
 	"ashore/internal/config"
 )
 
@@ -394,6 +396,120 @@ func TestResetRemovesVolumesAndRespectsCancel(t *testing.T) {
 	if errBuf.Len() != 0 {
 		t.Fatalf("unexpected stderr on cache reset: %q", errBuf.String())
 	}
+}
+
+func TestResetAllRemovesAutostart(t *testing.T) {
+	stubResetHooks := func(t *testing.T, plistPath string, disableErr error) *bool {
+		t.Helper()
+		origDocker := dockerctxRemove
+		origPlist := autostartPlistPath
+		origStatus := autostartStatus
+		origDisable := autostartDisable
+		t.Cleanup(func() {
+			dockerctxRemove = origDocker
+			autostartPlistPath = origPlist
+			autostartStatus = origStatus
+			autostartDisable = origDisable
+		})
+
+		called := false
+		dockerctxRemove = func() error { return nil }
+		autostartPlistPath = func() (string, error) { return plistPath, nil }
+		autostartStatus = autostart.Status
+		autostartDisable = func() error {
+			called = true
+			if disableErr != nil {
+				return disableErr
+			}
+			return os.Remove(plistPath)
+		}
+		return &called
+	}
+
+	t.Run("removes installed LaunchAgent and lists it in prompt", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plistPath := filepath.Join(t.TempDir(), autostart.PlistFileName)
+		raw, err := autostart.RenderPlist("/usr/local/bin/ashore", stateDir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(plistPath, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		called := stubResetHooks(t, plistPath, nil)
+		var out, errBuf bytes.Buffer
+		if err := Reset(stateDir, ResetOptions{All: true}, strings.NewReader("y\n"), &out, &errBuf); err != nil {
+			t.Fatalf("Reset(--all) returned error: %v", err)
+		}
+		if !*called {
+			t.Fatal("expected autostartDisable to be called")
+		}
+		if !strings.Contains(out.String(), "LaunchAgent:") || !strings.Contains(out.String(), plistPath) {
+			t.Fatalf("expected LaunchAgent in confirmation prompt, got:\n%s", out.String())
+		}
+		if _, err := os.Stat(plistPath); !os.IsNotExist(err) {
+			t.Fatalf("plist should be removed, err=%v", err)
+		}
+		if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+			t.Fatalf("stateDir should be removed, err=%v", err)
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("unexpected stderr: %q", errBuf.String())
+		}
+	})
+
+	t.Run("warns to stderr when LaunchAgent removal fails", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plistPath := filepath.Join(t.TempDir(), autostart.PlistFileName)
+		raw, err := autostart.RenderPlist("/usr/local/bin/ashore", stateDir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(plistPath, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		called := stubResetHooks(t, plistPath, errors.New("bootout failed"))
+		var out, errBuf bytes.Buffer
+		if err := Reset(stateDir, ResetOptions{All: true, Yes: true}, strings.NewReader(""), &out, &errBuf); err != nil {
+			t.Fatalf("Reset(--all) should succeed on best-effort autostart warning, got: %v", err)
+		}
+		if !*called {
+			t.Fatal("expected autostartDisable to be called")
+		}
+		if !strings.Contains(errBuf.String(), "warning: could not remove LaunchAgent") {
+			t.Fatalf("expected warning on stderr, got: %q", errBuf.String())
+		}
+		if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+			t.Fatalf("stateDir should still be removed, err=%v", err)
+		}
+	})
+
+	t.Run("skips autostartDisable when not installed", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plistPath := filepath.Join(t.TempDir(), "missing.plist")
+		called := stubResetHooks(t, plistPath, nil)
+		var out, errBuf bytes.Buffer
+		if err := Reset(stateDir, ResetOptions{All: true, Yes: true}, strings.NewReader(""), &out, &errBuf); err != nil {
+			t.Fatalf("Reset(--all) returned error: %v", err)
+		}
+		if *called {
+			t.Fatal("did not expect autostartDisable to be called when plist is absent")
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("unexpected stderr: %q", errBuf.String())
+		}
+	})
 }
 
 func TestStopNotRunningWritesToInjectedStdout(t *testing.T) {

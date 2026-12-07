@@ -3,9 +3,11 @@ package supervisor
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"ashore/internal/autostart"
 	"ashore/internal/config"
 )
 
@@ -105,6 +107,79 @@ func TestDoctor(t *testing.T) {
 			if !strings.Contains(out, want) {
 				t.Fatalf("Doctor output missing %q:\n%s", want, out)
 			}
+		}
+	})
+}
+
+func TestCheckAutostartAt(t *testing.T) {
+	tmp := t.TempDir()
+	plistPath := filepath.Join(tmp, autostart.PlistFileName)
+	binA := filepath.Join(tmp, "ashore-a")
+	binB := filepath.Join(tmp, "ashore-b")
+	for _, p := range []string{binA, binB} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("not installed is omitted", func(t *testing.T) {
+		if res, ok := checkAutostartAt(plistPath, binA); ok {
+			t.Fatalf("checkAutostartAt(missing) = (%+v, true), want omitted", res)
+		}
+	})
+
+	t.Run("enabled and matching is ok", func(t *testing.T) {
+		raw, err := autostart.RenderPlist(binA, tmp, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(plistPath, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, ok := checkAutostartAt(plistPath, binA)
+		if !ok || res.Name != "autostart" || res.Status != "ok" || res.Fix != "" {
+			t.Fatalf("checkAutostartAt(matching) = (%+v, %v), want ok", res, ok)
+		}
+	})
+
+	t.Run("enabled with mismatched binary warns", func(t *testing.T) {
+		res, ok := checkAutostartAt(plistPath, binB)
+		if !ok || res.Name != "autostart" || res.Status != "warn" {
+			t.Fatalf("checkAutostartAt(mismatched) = (%+v, %v), want warn", res, ok)
+		}
+		if res.Fix != "run `ashore autostart enable`" {
+			t.Fatalf("Fix = %q, want %q", res.Fix, "run `ashore autostart enable`")
+		}
+	})
+
+	t.Run("enabled with missing binary warns", func(t *testing.T) {
+		missingBin := filepath.Join(tmp, "missing-ashore")
+		raw, err := autostart.RenderPlist(missingBin, tmp, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(plistPath, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, ok := checkAutostartAt(plistPath, binA)
+		if !ok || res.Name != "autostart" || res.Status != "warn" {
+			t.Fatalf("checkAutostartAt(missing bin) = (%+v, %v), want warn", res, ok)
+		}
+		if res.Fix != "run `ashore autostart enable`" {
+			t.Fatalf("Fix = %q, want %q", res.Fix, "run `ashore autostart enable`")
+		}
+	})
+
+	t.Run("malformed plist warns", func(t *testing.T) {
+		if err := os.WriteFile(plistPath, []byte("<bad"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, ok := checkAutostartAt(plistPath, binA)
+		if !ok || res.Name != "autostart" || res.Status != "warn" {
+			t.Fatalf("checkAutostartAt(malformed) = (%+v, %v), want warn", res, ok)
+		}
+		if res.Fix != "run `ashore autostart enable`" {
+			t.Fatalf("Fix = %q, want %q", res.Fix, "run `ashore autostart enable`")
 		}
 	})
 }

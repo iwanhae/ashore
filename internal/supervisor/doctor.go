@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ashore/internal/autostart"
 	"ashore/internal/config"
 	"ashore/internal/dockerctx"
 	"ashore/internal/dockersock"
@@ -33,6 +34,9 @@ func Doctor(stateDir string, w io.Writer) bool {
 	cfg, cfgErr := config.Load(stateDir)
 	checks = append(checks, checkDocker(cfg, cfgErr == nil)...)
 	checks = append(checks, checkEngine(stateDir, cfg, cfgErr == nil))
+	if c, ok := checkAutostart(); ok {
+		checks = append(checks, c)
+	}
 
 	ok := true
 	for _, c := range checks {
@@ -211,4 +215,63 @@ func checkEngine(stateDir string, cfg config.Config, hasCfg bool) CheckResult {
 		Detail: fmt.Sprintf("running (pid %d), API not ready", pid),
 		Fix:    "inspect logs with `ashore logs`",
 	}
+}
+
+func checkAutostart() (CheckResult, bool) {
+	plistPath, err := autostart.DefaultPlistPath()
+	if err != nil {
+		return CheckResult{}, false
+	}
+	exe, _ := autostart.ExecutablePath()
+	return checkAutostartAt(plistPath, exe)
+}
+
+func checkAutostartAt(plistPath, exe string) (CheckResult, bool) {
+	if plistPath == "" {
+		return CheckResult{}, false
+	}
+	info, err := autostart.Status(plistPath, exe)
+	if err != nil {
+		if !info.Enabled {
+			return CheckResult{}, false
+		}
+		return CheckResult{
+			Name:   "autostart",
+			Status: "warn",
+			Detail: fmt.Sprintf("invalid plist %s: %v", plistPath, err),
+			Fix:    "run `ashore autostart enable`",
+		}, true
+	}
+	if !info.Enabled {
+		return CheckResult{}, false
+	}
+	if info.BinaryPath == "" {
+		return CheckResult{
+			Name:   "autostart",
+			Status: "warn",
+			Detail: fmt.Sprintf("enabled (%s), missing binary path", info.PlistPath),
+			Fix:    "run `ashore autostart enable`",
+		}, true
+	}
+	if !info.BinaryExists {
+		return CheckResult{
+			Name:   "autostart",
+			Status: "warn",
+			Detail: fmt.Sprintf("enabled, but binary %s does not exist", info.BinaryPath),
+			Fix:    "run `ashore autostart enable`",
+		}, true
+	}
+	if exe != "" && !info.BinaryMatches {
+		return CheckResult{
+			Name:   "autostart",
+			Status: "warn",
+			Detail: fmt.Sprintf("enabled, points to %s (current binary is %s)", info.BinaryPath, exe),
+			Fix:    "run `ashore autostart enable`",
+		}, true
+	}
+	return CheckResult{
+		Name:   "autostart",
+		Status: "ok",
+		Detail: fmt.Sprintf("enabled (%s)", info.BinaryPath),
+	}, true
 }
