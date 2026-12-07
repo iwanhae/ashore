@@ -12,8 +12,19 @@ import (
 	"ashore/internal/config"
 )
 
+const (
+	// EngineCommand is the internal subcommand used to run the detached engine.
+	EngineCommand = "__engine"
+	// MenuCommand is the internal subcommand used to run the detached menu bar.
+	MenuCommand = "__menu"
+)
+
 func pidPath(stateDir string) string {
 	return filepath.Join(stateDir, config.PidFile)
+}
+
+func menuPidPath(stateDir string) string {
+	return filepath.Join(stateDir, config.MenuPidFile)
 }
 
 func writePID(stateDir string, pid int) error {
@@ -48,16 +59,15 @@ func alive(pid int) bool {
 	return err == nil
 }
 
-// enginePID returns the pid of a live `ashore engine` process recorded in the
-// state directory. A stale pid file is removed.
+// enginePID returns the pid of a live engine process recorded in stateDir.
+// A stale pid file is removed.
 func enginePID(stateDir string) (int, bool) {
-	return markedPID(stateDir, config.PidFile, "engine")
+	return markedPID(stateDir, config.PidFile, EngineCommand, "engine")
 }
 
-// menuPID returns the pid of a live `ashore menu` process. A stale pid file
-// is removed.
+// menuPID returns the pid of a live menu bar process. A stale pid file is removed.
 func menuPID(stateDir string) (int, bool) {
-	return markedPID(stateDir, config.MenuPidFile, "menu")
+	return markedPID(stateDir, config.MenuPidFile, MenuCommand, "menu")
 }
 
 // EnginePID is the live engine process, if the pid file still names one.
@@ -66,7 +76,7 @@ func EnginePID(stateDir string) (int, bool) { return enginePID(stateDir) }
 // MenuPID is the live menu process, if the pid file still names one.
 func MenuPID(stateDir string) (int, bool) { return menuPID(stateDir) }
 
-func markedPID(stateDir, name, marker string) (int, bool) {
+func markedPID(stateDir, name string, markers ...string) (int, bool) {
 	path := filepath.Join(stateDir, name)
 	pid, err := readNamedPID(stateDir, name)
 	if err != nil {
@@ -75,16 +85,16 @@ func markedPID(stateDir, name, marker string) (int, bool) {
 		}
 		return 0, false
 	}
-	if !isMarked(pid, marker) {
+	if !isMarked(pid, markers...) {
 		_ = os.Remove(path)
 		return 0, false
 	}
 	return pid, true
 }
 
-func isEngine(pid int) bool { return isMarked(pid, "engine") }
+func isEngine(pid int) bool { return isMarked(pid, EngineCommand, "engine") }
 
-func isMarked(pid int, marker string) bool {
+func isMarked(pid int, markers ...string) bool {
 	if !alive(pid) {
 		return false
 	}
@@ -93,5 +103,13 @@ func isMarked(pid int, marker string) bool {
 		return false
 	}
 	cmd := string(out)
-	return strings.Contains(cmd, "ashore") && strings.Contains(cmd, marker)
+	if !strings.Contains(cmd, "ashore") {
+		return false
+	}
+	for _, m := range markers {
+		if strings.Contains(cmd, m) {
+			return true
+		}
+	}
+	return false
 }

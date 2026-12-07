@@ -1,0 +1,214 @@
+package supervisor
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"ashore/internal/config"
+	"ashore/internal/dockerctx"
+	"ashore/internal/dockersock"
+)
+
+// CheckResult is one diagnostic item emitted by Doctor.
+type CheckResult struct {
+	Name   string
+	Status string // "ok", "warn", "fail"
+	Detail string
+	Fix    string
+}
+
+// Doctor checks prerequisites and environment health, printing a report to w.
+// It returns true when no check has status "fail".
+func Doctor(stateDir string, w io.Writer) bool {
+	checks := []CheckResult{
+		checkPlatform(),
+		checkSigning(),
+		checkConfig(stateDir),
+	}
+	cfg, cfgErr := config.Load(stateDir)
+	checks = append(checks, checkDocker(cfg, cfgErr == nil)...)
+	checks = append(checks, checkEngine(stateDir, cfg, cfgErr == nil))
+
+	ok := true
+	for _, c := range checks {
+		if c.Status == "fail" {
+			ok = false
+		}
+		fmt.Fprintf(w, "[%-4s] %-14s %s\n", c.Status, c.Name, c.Detail)
+		if c.Fix != "" {
+			fmt.Fprintf(w, "       fix: %s\n", c.Fix)
+		}
+	}
+	return ok
+}
+
+func checkPlatform() CheckResult {
+	if runtime.GOOS != "darwin" {
+		return CheckResult{
+			Name:   "platform",
+			Status: "fail",
+			Detail: fmt.Sprintf("%s/%s (Ashore requires macOS on Apple Silicon)", runtime.GOOS, runtime.GOARCH),
+		}
+	}
+	if runtime.GOARCH != "arm64" {
+		return CheckResult{
+			Name:   "platform",
+			Status: "fail",
+			Detail: fmt.Sprintf("darwin/%s (Apple Silicon arm64 required)", runtime.GOARCH),
+		}
+	}
+	out, err := exec.Command("sw_vers", "-productVersion").Output()
+	if err != nil {
+		return CheckResult{
+			Name:   "platform",
+			Status: "warn",
+			Detail: "darwin/arm64 (could not read macOS version)",
+		}
+	}
+	ver := strings.TrimSpace(string(out))
+	majorStr, _, _ := strings.Cut(ver, ".")
+	major, _ := strconv.Atoi(majorStr)
+	if major < 26 {
+		return CheckResult{
+			Name:   "platform",
+			Status: "fail",
+			Detail: fmt.Sprintf("macOS %s arm64 (macOS 26 or newer required)", ver),
+		}
+	}
+	return CheckResult{
+		Name:   "platform",
+		Status: "ok",
+		Detail: fmt.Sprintf("macOS %s (arm64)", ver),
+	}
+}
+
+func checkSigning() CheckResult {
+	if runtime.GOOS != "darwin" {
+		return CheckResult{Name: "entitlements", Status: "warn", Detail: "skipped on non-macOS"}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return CheckResult{Name: "entitlements", Status: "warn", Detail: fmt.Sprintf("could not locate binary: %v", err)}
+	}
+	out, err := exec.Command("codesign", "-d", "--entitlements", "-", "--xml", exe).CombinedOutput()
+	if err != nil {
+		return CheckResult{
+			Name:   "entitlements",
+			Status: "fail",
+			Detail: "binary is not signed with hypervisor entitlement",
+			Fix:    "build with `./scripts/build-darwin.sh` or sign with `codesign --sign - --entitlements entitlements.plist --force " + exe + "`",
+		}
+	}
+	if !strings.Contains(string(out), "com.apple.security.hypervisor") {
+		return CheckResult{
+			Name:   "entitlements",
+			Status: "fail",
+			Detail: "missing com.apple.security.hypervisor entitlement",
+			Fix:    "build with `./scripts/build-darwin.sh`",
+		}
+	}
+	return CheckResult{
+		Name:   "entitlements",
+		Status: "ok",
+		Detail: "com.apple.security.hypervisor present",
+	}
+}
+
+func checkConfig(stateDir string) CheckResult {
+	cfg, err := config.Load(stateDir)
+	if err != nil {
+		return CheckResult{
+			Name:   "config",
+			Status: "fail",
+			Detail: err.Error(),
+			Fix:    "run `ashore config edit` to fix " + config.FilePath(stateDir),
+		}
+	}
+	return CheckResult{
+		Name:   "config",
+		Status: "ok",
+		Detail: fmt.Sprintf("%s (socket %d/103 bytes)", config.FilePath(stateDir), len(cfg.Socket)),
+	}
+}
+
+func checkDocker(cfg config.Config, hasCfg bool) []CheckResult {
+	info := dockerctx.Inspect()
+	if !info.DockerAvailable {
+		return []CheckResult{{
+			Name:   "docker CLI",
+			Status: "fail",
+			Detail: "docker not found on PATH",
+			Fix:    "install the Docker CLI (e.g. `brew install docker`)",
+		}}
+	}
+	res := []CheckResult{{
+		Name:   "docker CLI",
+		Status: "ok",
+		Detail: info.DockerPath,
+	}}
+
+	socket := ""
+	if hasCfg {
+		socket = cfg.Socket
+	}
+	switch {
+	case info.DockerHostEnv != "" && (!hasCfg || info.DockerHostEnv != config.DockerHost(socket)):
+		res = append(res, CheckResult{
+			Name:   "docker context",
+			Status: "warn",
+			Detail: fmt.Sprintf("DOCKER_HOST=%s overrides active context %q", info.DockerHostEnv, info.ActiveContext),
+			Fix:    "run `unset DOCKER_HOST` in your shell",
+		})
+	case info.ActiveIsAshore(socket):
+		res = append(res, CheckResult{
+			Name:   "docker context",
+			Status: "ok",
+			Detail: fmt.Sprintf("%s (%s)", dockerctx.ContextName, info.AshoreHost),
+		})
+	case info.ActiveContext == dockerctx.ContextName && hasCfg && info.AshoreHost != config.DockerHost(socket):
+		res = append(res, CheckResult{
+			Name:   "docker context",
+			Status: "warn",
+			Detail: fmt.Sprintf("%s points to %s (expected %s)", dockerctx.ContextName, info.AshoreHost, config.DockerHost(socket)),
+			Fix:    "run `ashore use`",
+		})
+	default:
+		res = append(res, CheckResult{
+			Name:   "docker context",
+			Status: "warn",
+			Detail: fmt.Sprintf("active context is %q (not %q)", info.ActiveContext, dockerctx.ContextName),
+			Fix:    "run `ashore use`",
+		})
+	}
+	return res
+}
+
+func checkEngine(stateDir string, cfg config.Config, hasCfg bool) CheckResult {
+	pid, running := enginePID(stateDir)
+	if !running {
+		return CheckResult{
+			Name:   "engine",
+			Status: "warn",
+			Detail: "stopped",
+			Fix:    "run `ashore start`",
+		}
+	}
+	if hasCfg && dockersock.Ping(cfg.Socket) {
+		return CheckResult{
+			Name:   "engine",
+			Status: "ok",
+			Detail: fmt.Sprintf("running (pid %d), API ready", pid),
+		}
+	}
+	return CheckResult{
+		Name:   "engine",
+		Status: "warn",
+		Detail: fmt.Sprintf("running (pid %d), API not ready", pid),
+		Fix:    "inspect logs with `ashore logs`",
+	}
+}

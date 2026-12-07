@@ -583,6 +583,8 @@ static CGFloat panelHeight(NSDictionary *model) {
 	}
 }
 
+- (void)restart:(id)sender { ashoreOnRestart(); }
+
 - (void)quit:(id)sender { ashoreOnQuit(); }
 
 - (NSImage *)barImage {
@@ -722,13 +724,20 @@ static void showContextMenu(void) {
 	NSString *state = gPanel.model[@"state"] ?: @"stopped";
 	BOOL running = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
 	NSMenu *menu = [[NSMenu alloc] init];
+	if (running) {
+		NSMenuItem *restart = [[NSMenuItem alloc] initWithTitle:@"Restart Engine"
+								 action:@selector(restart:)
+							  keyEquivalent:@""];
+		restart.target = gPanel;
+		[menu addItem:restart];
+	}
 	NSMenuItem *engine = [[NSMenuItem alloc] initWithTitle:running ? @"Stop Engine" : @"Start Engine"
 						 action:@selector(startStop:)
 						  keyEquivalent:@""];
 	engine.target = gPanel;
 	[menu addItem:engine];
 	[menu addItem:[NSMenuItem separatorItem]];
-	NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Menu" action:@selector(quit:) keyEquivalent:@""];
+	NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Ashore" action:@selector(quit:) keyEquivalent:@""];
 	quit.target = gPanel;
 	[menu addItem:quit];
 	gItem.button.highlighted = YES;

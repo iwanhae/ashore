@@ -102,14 +102,5 @@ if [ "${ASHORE_SKIP_START:-}" = "1" ]; then
 	exit 0
 fi
 
-state="${ASHORE_STATE_DIR:-$HOME/.ashore}"
-docker_host="unix://${state}/docker.sock"
-printf 'Starting dockerd. The first launch pulls docker:dind and can take several minutes.\n'
 "$dest_dir/ashore" start
-
-if ! docker context inspect ashore >/dev/null 2>&1; then
-	docker context create ashore --docker "host=${docker_host}"
-fi
-docker context use ashore
-printf '\nDocker context: ashore\n'
 printf 'Try: docker run --rm alpine echo ok\n'

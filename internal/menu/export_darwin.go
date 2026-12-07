@@ -13,13 +13,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"ashore/internal/config"
 	"ashore/internal/supervisor"
 )
 
-var menuDir string
+var (
+	menuDir  string
+	quitOnce sync.Once
+)
 
 //export ashoreOnStart
 func ashoreOnStart() {
@@ -38,8 +42,21 @@ func ashoreOnStart() {
 func ashoreOnStop() {
 	dir := menuDir
 	go func() {
-		if err := supervisor.Stop(dir); err != nil {
+		if _, _, err := supervisor.StopEngine(dir, false); err != nil {
 			fmt.Fprintf(os.Stderr, "ashore: stop engine: %v\n", err)
+		}
+		poke()
+	}()
+}
+
+//export ashoreOnRestart
+func ashoreOnRestart() {
+	dir := menuDir
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if err := supervisor.RestartEngine(ctx, dir); err != nil {
+			fmt.Fprintf(os.Stderr, "ashore: restart engine: %v\n", err)
 		}
 		poke()
 	}()
@@ -47,8 +64,16 @@ func ashoreOnStop() {
 
 //export ashoreOnQuit
 func ashoreOnQuit() {
-	if menuDir != "" {
-		_ = os.Remove(filepath.Join(menuDir, config.MenuPidFile))
-	}
-	C.AshoreMenuStop()
+	quitOnce.Do(func() {
+		dir := menuDir
+		go func() {
+			if dir != "" {
+				if _, _, err := supervisor.StopEngine(dir, false); err != nil {
+					fmt.Fprintf(os.Stderr, "ashore: stop engine: %v\n", err)
+				}
+				_ = os.Remove(filepath.Join(dir, config.MenuPidFile))
+			}
+			C.AshoreMenuStop()
+		}()
+	})
 }

@@ -1,9 +1,12 @@
-// Package supervisor starts and stops the detached engine process.
+// Package supervisor starts, stops, and inspects detached Ashore processes.
 package supervisor
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,85 +16,204 @@ import (
 	"time"
 
 	"ashore/internal/config"
+	"ashore/internal/dockerctx"
 	"ashore/internal/dockersock"
 )
 
 const (
-	readyTimeout = 10 * time.Minute
-	stopTimeout  = 45 * time.Second
+	readyTimeout    = 10 * time.Minute
+	stopTimeout     = 45 * time.Second
+	menuStopTimeout = 3 * time.Second
 )
 
-// Start launches the engine, waits until dockerd answers /_ping, and opens
-// the menu bar. An engine that is already running is left in place; the menu
-// is still started. The children keep running after Start returns.
-func Start(ctx context.Context, stateDir string) error {
-	if err := EnsureEngine(ctx, stateDir); err != nil {
+// StartOptions controls how Ashore starts.
+type StartOptions struct {
+	NoMenu    bool
+	NoContext bool
+	Verbose   bool
+}
+
+// StopOptions controls how Ashore stops.
+type StopOptions struct {
+	Force    bool
+	KeepMenu bool
+}
+
+// LogOptions controls how logs are printed.
+type LogOptions struct {
+	Follow bool
+	All    bool
+	Menu   bool
+	Tail   int
+}
+
+// Start launches the engine, waits until dockerd answers /_ping, configures
+// the Docker context, and opens the menu bar (unless disabled).
+func Start(ctx context.Context, stateDir string, opts StartOptions) error {
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("ashore starts the engine on macOS")
+	}
+	cfg, err := loadAndInitConfig(stateDir)
+	if err != nil {
 		return err
 	}
-	if err := ensureMenu(stateDir); err != nil {
-		fmt.Fprintf(os.Stderr, "menu: %s\n", err)
+
+	alreadyRunning, pid, err := startEngine(ctx, stateDir, cfg, opts.Verbose)
+	if err != nil {
+		return err
+	}
+
+	var ctxInfo dockerctx.Info
+	var ctxErr error
+	if !opts.NoContext {
+		ctxInfo, ctxErr = dockerctx.Ensure(cfg.Socket)
+		if ctxErr != nil {
+			if errors.Is(ctxErr, dockerctx.ErrNoDocker) {
+				fmt.Fprintf(os.Stderr, "warning: Docker CLI not found on PATH; set DOCKER_HOST=%s\n", config.DockerHost(cfg.Socket))
+			} else {
+				fmt.Fprintf(os.Stderr, "warning: could not configure docker context %q: %v\n", dockerctx.ContextName, ctxErr)
+			}
+		}
+	} else {
+		ctxInfo = dockerctx.Inspect()
+	}
+
+	if cfg.MenuEnabled() && !opts.NoMenu {
+		if err := ensureMenu(stateDir); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: menu bar failed to start: %v\n", err)
+		}
+	}
+
+	if alreadyRunning {
+		fmt.Printf("Ashore is already running (pid %d)\n", pid)
+	} else if !opts.NoContext && ctxErr == nil {
+		fmt.Printf("Ashore is running (context: %s)\n", dockerctx.ContextName)
+	} else {
+		fmt.Printf("Ashore is running (DOCKER_HOST=%s)\n", config.DockerHost(cfg.Socket))
+	}
+
+	if ctxInfo.DockerHostEnv != "" && ctxInfo.DockerHostEnv != config.DockerHost(cfg.Socket) {
+		fmt.Fprintf(os.Stderr, "warning: DOCKER_HOST=%s is set in your shell and overrides the %q context\n", ctxInfo.DockerHostEnv, dockerctx.ContextName)
+		fmt.Fprintf(os.Stderr, "         run `unset DOCKER_HOST` to use Ashore\n")
 	}
 	return nil
 }
 
-// EnsureEngine launches `ashore engine` when no live engine is recorded.
+// EnsureEngine launches the detached engine when no live engine is recorded.
+// Used by the menu bar's Start Engine action.
 func EnsureEngine(ctx context.Context, stateDir string) error {
 	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("ashore starts the engine on macOS in this prototype")
+		return fmt.Errorf("ashore starts the engine on macOS")
 	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	cfg, err := loadAndInitConfig(stateDir)
+	if err != nil {
 		return err
+	}
+	_, _, err = startEngine(ctx, stateDir, cfg, false)
+	return err
+}
+
+// Restart stops Ashore (engine and menu bar) and starts it again.
+func Restart(ctx context.Context, stateDir string, opts StartOptions) error {
+	if err := Stop(stateDir, StopOptions{}); err != nil {
+		return err
+	}
+	return Start(ctx, stateDir, opts)
+}
+
+// RestartEngine restarts only the engine process, leaving the menu bar running.
+// Used by the menu bar's Restart action.
+func RestartEngine(ctx context.Context, stateDir string) error {
+	if _, _, err := StopEngine(stateDir, false); err != nil {
+		return err
+	}
+	return EnsureEngine(ctx, stateDir)
+}
+
+func loadAndInitConfig(stateDir string) (config.Config, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return config.Config{}, err
 	}
 	cfg, err := config.Load(stateDir)
 	if err != nil {
-		return err
+		return config.Config{}, err
 	}
 	if err := config.SaveIfMissing(stateDir, cfg); err != nil {
-		return err
+		return config.Config{}, err
 	}
-	return ensureEngine(ctx, stateDir, cfg)
+	return cfg, nil
 }
 
-func ensureEngine(ctx context.Context, stateDir string, cfg config.Config) error {
-	if pid, ok := enginePID(stateDir); ok {
-		fmt.Printf("engine: already running (pid %d)\n", pid)
-		printReady(cfg)
-		return nil
+func startEngine(ctx context.Context, stateDir string, cfg config.Config, verbose bool) (already bool, pid int, err error) {
+	if existingPID, ok := enginePID(stateDir); ok {
+		if dockersock.Ping(cfg.Socket) {
+			return true, existingPID, nil
+		}
+		fmt.Printf("Waiting for dockerd (pid %d)...\n", existingPID)
+		if err := waitReady(ctx, cfg.Socket, existingPID); err != nil {
+			return false, 0, err
+		}
+		return true, existingPID, nil
 	}
-	pid, err := spawn(stateDir, "engine", config.LogFile, config.PidFile)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("starting dockerd (pid %d). the first launch pulls %s.\n", pid, cfg.Image)
+
 	logPath := filepath.Join(stateDir, config.LogFile)
-	tailCtx, tailCancel := context.WithCancel(ctx)
-	go followFile(tailCtx, logPath, os.Stdout)
-	err = waitReady(ctx, cfg.Socket, pid)
-	tailCancel()
+	startOff := fileSize(logPath)
+	firstLaunch := dirEmpty(cfg.CacheDir)
+
+	pid, err = spawn(stateDir, EngineCommand, config.LogFile, config.PidFile)
 	if err != nil {
-		terminate(pid)
-		_ = os.Remove(pidPath(stateDir))
-		return err
+		return false, 0, err
 	}
-	fmt.Printf("engine: running (pid %d)\n", pid)
-	printReady(cfg)
-	return nil
+
+	if firstLaunch {
+		fmt.Printf("Starting Ashore (pulling %s on first launch; this may take a few minutes)...\n", cfg.Image)
+	} else {
+		fmt.Println("Starting Ashore...")
+	}
+
+	var tailCancel context.CancelFunc
+	if verbose {
+		var tailCtx context.Context
+		tailCtx, tailCancel = context.WithCancel(ctx)
+		go followFileFrom(tailCtx, logPath, startOff, os.Stdout)
+	}
+	err = waitReady(ctx, cfg.Socket, pid)
+	if tailCancel != nil {
+		tailCancel()
+	}
+	if err != nil {
+		terminate(pid, false)
+		_ = os.Remove(pidPath(stateDir))
+		if !verbose && !errors.Is(err, context.Canceled) {
+			if snippet := bytes.TrimSpace(lastNLines(readFromOffset(logPath, startOff), 20)); len(snippet) > 0 {
+				fmt.Fprintf(os.Stderr, "\nRecent engine log:\n%s\n\n", snippet)
+			}
+		}
+		return false, 0, err
+	}
+	return false, pid, nil
+}
+
+func dirEmpty(path string) bool {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return true
+	}
+	return len(entries) == 0
 }
 
 func ensureMenu(stateDir string) error {
-	if pid, ok := menuPID(stateDir); ok {
-		fmt.Printf("menu: already running (pid %d)\n", pid)
+	if _, ok := menuPID(stateDir); ok {
 		return nil
 	}
-	pid, err := spawn(stateDir, "menu", config.MenuLogFile, config.MenuPidFile)
+	pid, err := spawn(stateDir, MenuCommand, config.MenuLogFile, config.MenuPidFile)
 	if err != nil {
 		return err
 	}
 	time.Sleep(400 * time.Millisecond)
-	if !alive(pid) || !isMarked(pid, "menu") {
-		return fmt.Errorf("ashore: menu exited; see %s", filepath.Join(stateDir, config.MenuLogFile))
+	if !alive(pid) || !isMarked(pid, MenuCommand, "menu") {
+		return fmt.Errorf("menu exited; see %s", filepath.Join(stateDir, config.MenuLogFile))
 	}
-	fmt.Printf("menu: running (pid %d)\n", pid)
 	return nil
 }
 
@@ -128,80 +250,111 @@ func spawn(stateDir, command, logName, pidName string) (int, error) {
 	return pid, nil
 }
 
-// Stop signals the engine and waits for it to exit.
-func Stop(stateDir string) error {
-	pid, ok := enginePID(stateDir)
-	if !ok {
-		fmt.Println("engine: stopped")
-		return nil
+// Stop shuts down the menu bar (unless KeepMenu is set) and the engine.
+func Stop(stateDir string, opts StopOptions) error {
+	var menuWasRunning bool
+	if !opts.KeepMenu {
+		var err error
+		menuWasRunning, err = StopMenu(stateDir)
+		if err != nil {
+			return err
+		}
 	}
-	proc, err := os.FindProcess(pid)
+	engWasRunning, killed, err := StopEngine(stateDir, opts.Force)
 	if err != nil {
 		return err
 	}
-	if err := proc.Signal(syscall.SIGTERM); err != nil && alive(pid) {
-		return fmt.Errorf("ashore: signal %d: %w", pid, err)
+	if !engWasRunning && !menuWasRunning {
+		fmt.Println("Ashore is not running")
+		return nil
 	}
-	deadline := time.Now().Add(stopTimeout)
+	if killed {
+		fmt.Println("Ashore stopped (killed)")
+		return nil
+	}
+	fmt.Println("Ashore stopped")
+	return nil
+}
+
+// StopEngine signals the engine and waits for it to exit.
+func StopEngine(stateDir string, force bool) (wasRunning bool, killed bool, err error) {
+	pid, ok := enginePID(stateDir)
+	if !ok {
+		return false, false, nil
+	}
+	killed, err = stopPID(pid, pidPath(stateDir), stopTimeout, force)
+	return true, killed, err
+}
+
+// StopMenu signals the menu bar process and waits briefly for it to exit.
+func StopMenu(stateDir string) (wasRunning bool, err error) {
+	pid, ok := menuPID(stateDir)
+	if !ok {
+		return false, nil
+	}
+	_, err = stopPID(pid, menuPidPath(stateDir), menuStopTimeout, false)
+	return true, err
+}
+
+func stopPID(pid int, path string, timeout time.Duration, force bool) (killed bool, err error) {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false, err
+	}
+	if force {
+		_ = proc.Signal(syscall.SIGKILL)
+		time.Sleep(200 * time.Millisecond)
+		_ = os.Remove(path)
+		return true, nil
+	}
+	if err := proc.Signal(syscall.SIGTERM); err != nil && alive(pid) {
+		return false, fmt.Errorf("ashore: signal %d: %w", pid, err)
+	}
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !alive(pid) {
-			_ = os.Remove(pidPath(stateDir))
-			fmt.Println("engine: stopped")
-			return nil
+			_ = os.Remove(path)
+			return false, nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 	}
 	_ = proc.Signal(syscall.SIGKILL)
 	time.Sleep(200 * time.Millisecond)
-	_ = os.Remove(pidPath(stateDir))
-	fmt.Println("engine: stopped (killed)")
-	return nil
+	_ = os.Remove(path)
+	return true, nil
 }
 
-// Status prints whether the menu, the engine, and the Docker API are up.
-func Status(stateDir string) error {
-	cfg, err := config.Load(stateDir)
-	if err != nil {
-		return err
+// Logs prints the engine or menu log.
+func Logs(ctx context.Context, stateDir string, opts LogOptions, w io.Writer) error {
+	name := config.LogFile
+	if opts.Menu {
+		name = config.MenuLogFile
 	}
-	if pid, ok := menuPID(stateDir); ok {
-		fmt.Printf("menu: running (pid %d)\n", pid)
-	} else {
-		fmt.Println("menu: stopped")
+	path := filepath.Join(stateDir, name)
+	n := opts.Tail
+	if opts.All {
+		n = 0
 	}
-	pid, ok := enginePID(stateDir)
-	if !ok {
-		fmt.Println("engine: stopped")
-		return nil
-	}
-	fmt.Printf("engine: running (pid %d)\n", pid)
-	if dockersock.Ping(cfg.Socket) {
-		fmt.Println("api: ready")
-		printReady(cfg)
-		return nil
-	}
-	fmt.Println("api: not ready")
-	fmt.Printf("socket: %s\n", cfg.Socket)
-	return nil
-}
-
-// Logs prints the engine log. follow blocks until ctx is canceled, copying
-// new bytes as they are written.
-func Logs(ctx context.Context, stateDir string, follow bool) error {
-	path := filepath.Join(stateDir, config.LogFile)
-	if follow {
-		followFile(ctx, path, os.Stdout)
-		return nil
-	}
-	b, err := os.ReadFile(path)
+	data, endOff, err := tailFile(path, n)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("ashore: no log at %s", path)
+			if !opts.Follow {
+				return fmt.Errorf("ashore: no log at %s", path)
+			}
+			followFileFrom(ctx, path, 0, w)
+			return nil
 		}
 		return err
 	}
-	_, err = os.Stdout.Write(b)
-	return err
+	if len(data) > 0 {
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+	}
+	if opts.Follow {
+		followFileFrom(ctx, path, endOff, w)
+	}
+	return nil
 }
 
 func waitReady(ctx context.Context, socket string, pid int) error {
@@ -226,12 +379,16 @@ func waitReady(ctx context.Context, socket string, pid int) error {
 	}
 }
 
-func terminate(pid int) {
+func terminate(pid int, force bool) {
 	if !alive(pid) {
 		return
 	}
 	proc, err := os.FindProcess(pid)
 	if err != nil {
+		return
+	}
+	if force {
+		_ = proc.Signal(syscall.SIGKILL)
 		return
 	}
 	_ = proc.Signal(syscall.SIGTERM)
@@ -243,13 +400,6 @@ func terminate(pid int) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = proc.Signal(syscall.SIGKILL)
-}
-
-func printReady(cfg config.Config) {
-	host := config.DockerHost(cfg.Socket)
-	fmt.Printf("DOCKER_HOST=%s\n", host)
-	fmt.Printf("docker context create ashore --docker host=%s\n", host)
-	fmt.Printf("docker context use ashore\n")
 }
 
 func replaceEnv(env []string, key, val string) []string {

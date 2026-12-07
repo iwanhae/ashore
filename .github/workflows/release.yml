@@ -22,7 +22,7 @@ jobs:
         run: |
           arch=$(go env GOARCH)
           test "$arch" = "arm64"
-          CGO_ENABLED=1 ./scripts/build-darwin.sh
+          VERSION="${GITHUB_REF_NAME}" CGO_ENABLED=1 ./scripts/build-darwin.sh
           cp ashore ashore-darwin-arm64
           shasum -a 256 ashore-darwin-arm64 > SHA256SUMS
       - name: Publish

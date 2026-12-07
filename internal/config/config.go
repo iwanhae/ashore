@@ -4,9 +4,11 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -55,7 +57,21 @@ type Config struct {
 	CacheDir    string `json:"cacheDir"`
 	MemoryMB    int64  `json:"memoryMB,omitempty"`
 	AutoPublish bool   `json:"autoPublish"`
+	Menu        *bool  `json:"menu,omitempty"`
 	Mounts      []Bind `json:"mounts,omitempty"`
+}
+
+// MenuEnabled reports whether the menu bar status item should start with Ashore.
+func (c Config) MenuEnabled() bool {
+	if c.Menu == nil {
+		return true
+	}
+	return *c.Menu
+}
+
+// FilePath returns the path to config.json inside stateDir.
+func FilePath(stateDir string) string {
+	return filepath.Join(stateDir, FileName)
 }
 
 // StateDir returns ASHORE_STATE_DIR, or ~/.ashore.
@@ -112,10 +128,19 @@ func Load(stateDir string) (Config, error) {
 
 // SaveIfMissing writes cfg when config.json does not exist yet.
 func SaveIfMissing(stateDir string, cfg Config) error {
-	path := filepath.Join(stateDir, FileName)
+	path := FilePath(stateDir)
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return Save(stateDir, cfg)
+}
+
+// Save validates and writes cfg to config.json inside stateDir.
+func Save(stateDir string, cfg Config) error {
+	cfg.fillBlanks(stateDir)
+	if err := cfg.normalize(stateDir); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -126,7 +151,158 @@ func SaveIfMissing(stateDir string, cfg Config) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o600)
+	return os.WriteFile(FilePath(stateDir), data, 0o600)
+}
+
+// ParseMemoryMB parses memory limits such as "auto", "0", "4096", "4096m", or "4g".
+func ParseMemoryMB(raw string) (int64, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == "auto" || s == "0" {
+		return 0, nil
+	}
+	mult := 1.0
+	switch {
+	case strings.HasSuffix(s, "gib"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "gib")
+	case strings.HasSuffix(s, "gb"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "gb")
+	case strings.HasSuffix(s, "gi"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "gi")
+	case strings.HasSuffix(s, "g"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "g")
+	case strings.HasSuffix(s, "mib"):
+		s = strings.TrimSuffix(s, "mib")
+	case strings.HasSuffix(s, "mb"):
+		s = strings.TrimSuffix(s, "mb")
+	case strings.HasSuffix(s, "mi"):
+		s = strings.TrimSuffix(s, "mi")
+	case strings.HasSuffix(s, "m"):
+		s = strings.TrimSuffix(s, "m")
+	}
+	s = strings.TrimSpace(s)
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, fmt.Errorf("ashore: invalid memory %q (expected e.g. auto, 2048, 4g)", raw)
+	}
+	return int64(math.Round(v * mult)), nil
+}
+
+// ParseBind parses a mount specification of the form <host> or <host>:<guest>.
+// Relative host paths are resolved against the current working directory.
+func ParseBind(spec string) (Bind, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return Bind{}, fmt.Errorf("ashore: mount path is empty")
+	}
+	hostPart, guestPart, hasGuest := strings.Cut(spec, ":")
+	host, err := resolveHostPath(hostPart)
+	if err != nil {
+		return Bind{}, err
+	}
+	guest := host
+	if hasGuest {
+		guest, err = expandHome(guestPart)
+		if err != nil {
+			return Bind{}, err
+		}
+		if !filepath.IsAbs(guest) {
+			return Bind{}, fmt.Errorf("ashore: guest mount path %q must be absolute", guestPart)
+		}
+		guest = filepath.Clean(guest)
+	}
+	return Bind{Host: host, Guest: guest}, nil
+}
+
+func resolveHostPath(p string) (string, error) {
+	p, err := expandHome(p)
+	if err != nil {
+		return "", err
+	}
+	if p == "" {
+		return "", fmt.Errorf("ashore: host mount path is empty")
+	}
+	if !filepath.IsAbs(p) {
+		p, err = filepath.Abs(p)
+		if err != nil {
+			return "", fmt.Errorf("ashore: resolve %q: %w", p, err)
+		}
+	}
+	return filepath.Clean(p), nil
+}
+
+// AddMount adds or updates b in cfg.Mounts. It returns true if cfg.Mounts changed.
+func AddMount(cfg *Config, b Bind) bool {
+	for i, existing := range cfg.Mounts {
+		if existing.Host == b.Host {
+			if existing.Guest == b.Guest {
+				return false
+			}
+			cfg.Mounts[i] = b
+			return true
+		}
+	}
+	cfg.Mounts = append(cfg.Mounts, b)
+	return true
+}
+
+// RemoveMount removes the mount matching target (host or guest path).
+func RemoveMount(cfg *Config, target string) (Bind, bool) {
+	cleaned := filepath.Clean(strings.TrimSpace(target))
+	resolved, err := resolveHostPath(target)
+	for i, m := range cfg.Mounts {
+		if (err == nil && (m.Host == resolved || m.Guest == resolved)) || m.Host == cleaned || m.Guest == cleaned {
+			cfg.Mounts = append(cfg.Mounts[:i], cfg.Mounts[i+1:]...)
+			return m, true
+		}
+	}
+	return Bind{}, false
+}
+
+// SetKey updates a single scalar configuration field and validates the result.
+func SetKey(stateDir string, cfg *Config, key, value string) error {
+	next := *cfg
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "memory", "memorymb", "memory-mb":
+		mb, err := ParseMemoryMB(value)
+		if err != nil {
+			return err
+		}
+		next.MemoryMB = mb
+	case "image":
+		next.Image = strings.TrimSpace(value)
+	case "volume":
+		next.Volume = strings.TrimSpace(value)
+	case "socket":
+		next.Socket = strings.TrimSpace(value)
+	case "volumedir", "volume-dir":
+		next.VolumeDir = strings.TrimSpace(value)
+	case "cachedir", "cache-dir":
+		next.CacheDir = strings.TrimSpace(value)
+	case "autopublish", "auto-publish":
+		b, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("ashore: invalid boolean %q for %s", value, key)
+		}
+		next.AutoPublish = b
+	case "menu":
+		b, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("ashore: invalid boolean %q for %s", value, key)
+		}
+		next.Menu = &b
+	default:
+		return fmt.Errorf("ashore: unknown config key %q (valid: memory, image, volume, auto-publish, menu, socket, volume-dir, cache-dir)", key)
+	}
+	next.fillBlanks(stateDir)
+	if err := next.normalize(stateDir); err != nil {
+		return err
+	}
+	*cfg = next
+	return nil
 }
 
 // DockerHost is the DOCKER_HOST value for socket.

@@ -12,4 +12,5 @@ int AshoreMenuRenderBarPNG(const char *json, const char *path);
 
 extern void ashoreOnStart(void);
 extern void ashoreOnStop(void);
+extern void ashoreOnRestart(void);
 extern void ashoreOnQuit(void);

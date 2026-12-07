@@ -10,11 +10,12 @@ Prototype: runs `dockerd` inside one gvx sandbox on macOS (Apple Silicon, macOS 
 
 ## Architecture
 
-- One entrypoint: `cmd/ashore/main.go`. Subcommands (`start`, `stop`, `status`, `logs`, `menu`, `engine`) dispatch in `run()`.
-- `internal/menu` is cgo (Cocoa). Its `init` pins the goroutine to the AppKit thread; `main` unlocks it for every other subcommand — keep that pattern when adding subcommands.
+- One entrypoint: `cmd/ashore/main.go`. User subcommands (`start`, `stop`, `restart`, `status`, `mount`, `config`, `use`, `logs`, `doctor`, `reset`, `version`) and hidden internal subcommands (`__engine`, `__menu`, `__menu-preview`) dispatch in `run()`.
+- `internal/menu` is cgo (Cocoa). Its `init` pins the goroutine to the AppKit thread; `main` unlocks it for every subcommand except `__menu` and `__menu-preview` — keep that pattern when adding subcommands.
 - `internal/engine` wraps `z.gfire.dev/gvx` (the only non-stdlib dep, fetched as a module) to run the `docker:dind` image as the first guest process; the Docker socket is forwarded to `~/.ashore/docker.sock`.
-- `internal/supervisor` launches `engine` and `menu` as detached children; PIDs/logs/state live under `~/.ashore`.
-- `docker run -v` paths are guest paths unless listed under `mounts` in `~/.ashore/config.json`.
+- `internal/supervisor` launches `__engine` and `__menu` as detached children, and manages lifecycle, status, logs, doctor, and reset; PIDs/logs/state live under `~/.ashore`.
+- `internal/dockerctx` manages the `ashore` Docker CLI context.
+- `docker run -v` paths are guest paths unless added via `ashore mount add` (stored in `mounts` in `~/.ashore/config.json`).
 
 ## Release
 
