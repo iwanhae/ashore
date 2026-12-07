@@ -20,8 +20,8 @@ Prototype: runs `dockerd` inside one gvx sandbox on macOS (Apple Silicon, macOS 
 ## Release
 
 - `make release` tags main and watches GitHub Actions publish the release. Requires: on `main`, clean tree, up to date with origin, `gh` CLI logged in.
-- Tag is `vX.Y.Z`, patch auto-incremented; pass `VERSION=vX.Y.Z` to override. CI publishes darwin/arm64 only.
+- Tag is `vX.Y.Z`, auto-incremented from Conventional Commits since the previous tag (`feat!:` / `BREAKING CHANGE:` -> major, `feat:` -> minor, otherwise patch; including from `0.x` to `1.0.0`). Pass `VERSION=vX.Y.Z` to override. CI publishes darwin/arm64 only.
 
 ## Conventions
 
-- Commit subjects: short imperative ("Add …", "Make …"), no conventional-commit prefixes.
+- Commit subjects: Conventional Commits (`<type>[optional scope][!]: <description>`), e.g. `feat(menu): add quick actions`, `fix: handle empty config`, `feat!: drop legacy flag`. Common types: `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `build`, `ci`, `chore`. Use `!` or a `BREAKING CHANGE:` footer for breaking changes.

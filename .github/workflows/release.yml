@@ -37,4 +37,5 @@ jobs:
             ashore-darwin-arm64 SHA256SUMS \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
             --notes "Install with the command in the README."

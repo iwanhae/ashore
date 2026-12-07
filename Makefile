@@ -5,6 +5,6 @@ build:
 	./scripts/build-darwin.sh
 
 # Tag main and push the tag. GitHub Actions builds and publishes the release.
-# The patch version increments unless VERSION=vX.Y.Z is set.
+# The next version is inferred from Conventional Commits unless VERSION=vX.Y.Z is set.
 release:
 	./scripts/release.sh
