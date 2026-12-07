@@ -1,12 +1,14 @@
 #import "panel_internal.h"
 
 static id gRightClickMonitor;
+static NSDictionary *gDockerContext;
 
 @interface AshorePanel (ContextMenu)
 - (void)openEngineLog:(id)sender;
 - (void)openConfig:(id)sender;
 - (void)revealStateFolder:(id)sender;
 - (void)copyDockerHost:(id)sender;
+- (void)useDockerContext:(id)sender;
 @end
 
 @implementation AshorePanel (ContextMenu)
@@ -31,12 +33,75 @@ static id gRightClickMonitor;
 	ashoreOnCopyDockerHost();
 }
 
+- (void)useDockerContext:(id)sender {
+	(void)sender;
+	ashoreOnUseContext();
+}
+
 @end
 
 static NSMenuItem *contextMenuItem(NSString *title, SEL action) {
 	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
 	item.target = gPanel;
 	return item;
+}
+
+static NSMenuItem *disabledMenuItem(NSString *title) {
+	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
+	item.enabled = NO;
+	return item;
+}
+
+void AshoreMenuApplyContext(const char *json) {
+	if (json == NULL) {
+		return;
+	}
+	@autoreleasepool {
+		NSString *s = [NSString stringWithUTF8String:json];
+		if (s == nil) {
+			return;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			NSData *data = [s dataUsingEncoding:NSUTF8StringEncoding];
+			if (data == nil) {
+				return;
+			}
+			id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+			if ([obj isKindOfClass:[NSDictionary class]]) {
+				gDockerContext = obj;
+			}
+		});
+	}
+}
+
+static void addDockerContextMenuItems(NSMenu *menu) {
+	if (gDockerContext == nil) {
+		[menu addItem:disabledMenuItem(@"Docker Context: checking…")];
+		return;
+	}
+	id availableObj = gDockerContext[@"available"];
+	BOOL available = [availableObj isKindOfClass:[NSNumber class]] && [availableObj boolValue];
+	if (!available) {
+		[menu addItem:disabledMenuItem(@"Docker CLI not found")];
+		return;
+	}
+	id isAshoreObj = gDockerContext[@"isAshore"];
+	BOOL isAshore = [isAshoreObj isKindOfClass:[NSNumber class]] && [isAshoreObj boolValue];
+	id hostOverrideObj = gDockerContext[@"hostOverride"];
+	NSString *hostOverride = [hostOverrideObj isKindOfClass:[NSString class]] ? hostOverrideObj : @"";
+	if (isAshore) {
+		NSString *title = hostOverride.length > 0
+			? @"Docker Context: ashore ✓ (DOCKER_HOST set)"
+			: @"Docker Context: ashore ✓";
+		[menu addItem:disabledMenuItem(title)];
+		return;
+	}
+	id activeObj = gDockerContext[@"active"];
+	NSString *active = [activeObj isKindOfClass:[NSString class]] ? activeObj : @"";
+	NSString *title = (active.length > 0 && ![active isEqualToString:@"ashore"])
+		? [NSString stringWithFormat:@"Use \"ashore\" Context (current: %@)", active]
+		: @"Use \"ashore\" Docker Context";
+	[menu addItem:contextMenuItem(title, @selector(useDockerContext:))];
 }
 
 void AshoreMenuOpenPath(const char *path) {
@@ -102,6 +167,8 @@ void ashoreShowContextMenu(void) {
 		[menu addItem:contextMenuItem(@"Restart Engine", @selector(restart:))];
 	}
 	[menu addItem:contextMenuItem(running ? @"Stop Engine" : @"Start Engine", @selector(startStop:))];
+	[menu addItem:[NSMenuItem separatorItem]];
+	addDockerContextMenuItems(menu);
 	[menu addItem:[NSMenuItem separatorItem]];
 	[menu addItem:contextMenuItem(@"Open Engine Log", @selector(openEngineLog:))];
 	[menu addItem:contextMenuItem(@"Open Config", @selector(openConfig:))];
