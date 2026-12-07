@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -91,7 +92,7 @@ func (c *Client) Poll(ctx context.Context) ([]Sample, error) {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				out[i] = Sample{ID: ref.ID, Name: ref.Name, Missing: true}
+				out[i] = Sample{ID: ref.ID, Name: ref.Name, Ports: ref.ports, Missing: true}
 				return
 			}
 			reqCtx, cancel := context.WithTimeout(ctx, statsTimeout)
@@ -131,15 +132,26 @@ func (c *Client) list(ctx context.Context) ([]ref, error) {
 		if name == "" {
 			name = shortID(item.ID)
 		}
-		var ports []uint16
-		for _, p := range item.Ports {
-			if p.Public > 0 && p.Public <= 65535 {
-				ports = append(ports, uint16(p.Public))
-			}
-		}
-		out = append(out, ref{ID: item.ID, Name: name, ports: ports})
+		out = append(out, ref{ID: item.ID, Name: name, ports: publicPorts(item.Ports)})
 	}
 	return out, nil
+}
+
+// publicPorts returns the unique, ascending forwarded host ports from a
+// container's port list. Docker emits one entry per bind address (for example
+// 0.0.0.0 and :: for a dual-stack publish) in unspecified order.
+func publicPorts(raw []portMap) []uint16 {
+	var ports []uint16
+	for _, p := range raw {
+		if p.Public > 0 && p.Public <= 65535 {
+			ports = append(ports, uint16(p.Public))
+		}
+	}
+	if len(ports) == 0 {
+		return nil
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports)
 }
 
 func (c *Client) stats(ctx context.Context, id, name string) (Sample, error) {

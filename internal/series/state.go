@@ -97,7 +97,7 @@ func (s *State) Observe(now time.Time, samples []Sample) Model {
 		if sm.Name != "" {
 			tr.name = sm.Name
 		}
-		if !sm.Missing {
+		if !sm.Missing || len(sm.Ports) > 0 {
 			tr.ports = sm.Ports
 		}
 		if sm.Missing {

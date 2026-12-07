@@ -1,6 +1,7 @@
 package series
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -72,5 +73,47 @@ func TestObserveSortsAndReturnsAllRows(t *testing.T) {
 	m = s.Observe(time.Unix(1, 0), samples)
 	if len(m.Rows[0].Ports) != 1 || m.Rows[0].Ports[0] != 9001 {
 		t.Fatalf("ports = %v, want [9001]", m.Rows[0].Ports)
+	}
+}
+
+func TestObservePortsWithMissingSamples(t *testing.T) {
+	var s State
+	t0 := time.Unix(0, 0)
+
+	// Missing sample carrying ports from /containers/json still populates row ports.
+	m := s.Observe(t0, []Sample{{
+		ID: "a", Name: "web",
+		Ports:   []uint16{8080, 9001},
+		Missing: true,
+	}})
+	if !slices.Equal(m.Rows[0].Ports, []uint16{8080, 9001}) {
+		t.Fatalf("missing with ports = %v, want [8080 9001]", m.Rows[0].Ports)
+	}
+
+	// Bare missing sample does not wipe previously observed ports.
+	m = s.Observe(t0.Add(time.Second), []Sample{{
+		ID: "a", Name: "web",
+		Missing: true,
+	}})
+	if !slices.Equal(m.Rows[0].Ports, []uint16{8080, 9001}) {
+		t.Fatalf("bare missing wiped ports = %v, want [8080 9001]", m.Rows[0].Ports)
+	}
+
+	// Non-missing sample updates ports (including clearing them when empty).
+	m = s.Observe(t0.Add(2*time.Second), []Sample{{
+		ID: "a", Name: "web",
+		Mem: 10, MemOK: true,
+		Ports: []uint16{443},
+	}})
+	if !slices.Equal(m.Rows[0].Ports, []uint16{443}) {
+		t.Fatalf("updated ports = %v, want [443]", m.Rows[0].Ports)
+	}
+
+	m = s.Observe(t0.Add(3*time.Second), []Sample{{
+		ID: "a", Name: "web",
+		Mem: 10, MemOK: true,
+	}})
+	if len(m.Rows[0].Ports) != 0 {
+		t.Fatalf("cleared ports = %v, want empty", m.Rows[0].Ports)
 	}
 }

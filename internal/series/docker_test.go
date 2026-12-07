@@ -2,15 +2,192 @@ package series
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestPublicPorts(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  []portMap
+		want []uint16
+	}{
+		{
+			name: "nil",
+			raw:  nil,
+			want: nil,
+		},
+		{
+			name: "empty",
+			raw:  []portMap{},
+			want: nil,
+		},
+		{
+			name: "zero and out of range only",
+			raw: []portMap{
+				{Private: 5432, Public: 0, Type: "tcp"},
+				{Private: 80, Public: -1, Type: "tcp"},
+				{Private: 80, Public: 65536, Type: "tcp"},
+				{Private: 80, Public: 70000, Type: "tcp"},
+			},
+			want: nil,
+		},
+		{
+			name: "dual stack duplicates",
+			raw: []portMap{
+				{Private: 80, Public: 8080, Type: "tcp"},
+				{Private: 80, Public: 8080, Type: "tcp"},
+			},
+			want: []uint16{8080},
+		},
+		{
+			name: "unsorted with duplicates and boundaries",
+			raw: []portMap{
+				{Private: 8080, Public: 9001, Type: "tcp"},
+				{Private: 443, Public: 443, Type: "tcp"},
+				{Private: 80, Public: 8080, Type: "tcp"},
+				{Private: 8080, Public: 9001, Type: "tcp"},
+				{Private: 5432, Public: 0, Type: "tcp"},
+				{Private: 1, Public: -5, Type: "tcp"},
+				{Private: 2, Public: 65536, Type: "tcp"},
+				{Private: 65535, Public: 65535, Type: "udp"},
+				{Private: 1, Public: 1, Type: "tcp"},
+				{Private: 443, Public: 443, Type: "udp"},
+			},
+			want: []uint16{1, 443, 8080, 9001, 65535},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := publicPorts(tc.raw)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("publicPorts() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// Verify realistic Docker /containers/json dual-stack payload decoding.
+	var items []listed
+	rawJSON := `[{
+		"Id":"abc","Names":["/web"],"State":"running",
+		"Ports":[
+			{"IP":"0.0.0.0","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},
+			{"IP":"::","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},
+			{"PrivatePort":5432,"Type":"tcp"},
+			{"IP":"::","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},
+			{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"}
+		]
+	}]`
+	if err := json.Unmarshal([]byte(rawJSON), &items); err != nil {
+		t.Fatal(err)
+	}
+	got := publicPorts(items[0].Ports)
+	want := []uint16{8080, 9001}
+	if !slices.Equal(got, want) {
+		t.Fatalf("decoded publicPorts() = %v, want %v", got, want)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestPollPreservesPortsWhenStatsFailOrCanceled(t *testing.T) {
+	t.Run("stats error", func(t *testing.T) {
+		c := &Client{
+			http: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.Path {
+					case "/containers/json":
+						return jsonResponse(http.StatusOK, `[{
+							"Id":"abc","Names":["/web"],"State":"running",
+							"Ports":[
+								{"IP":"0.0.0.0","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},
+								{"IP":"::","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},
+								{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"}
+							]
+						}]`), nil
+					case "/containers/abc/stats":
+						return jsonResponse(http.StatusInternalServerError, "boom"), nil
+					default:
+						return jsonResponse(http.StatusNotFound, "not found"), nil
+					}
+				}),
+			},
+		}
+		got, err := c.Poll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPorts := []uint16{8080, 9001}
+		if len(got) != 1 || !got[0].Missing || !slices.Equal(got[0].Ports, wantPorts) {
+			t.Fatalf("got = %+v, want Missing=true Ports=%v", got, wantPorts)
+		}
+	})
+
+	t.Run("ctx canceled while waiting for semaphore", func(t *testing.T) {
+		const n = maxParallel + 4
+		items := make([]string, n)
+		for i := range n {
+			items[i] = fmt.Sprintf(
+				`{"Id":"c%d","Names":["/app%d"],"State":"running","Ports":[{"IP":"0.0.0.0","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},{"IP":"::","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"}]}`,
+				i, i,
+			)
+		}
+		listJSON := "[" + strings.Join(items, ",") + "]"
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var inFlight atomic.Int32
+		c := &Client{
+			http: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/containers/json" {
+						return jsonResponse(http.StatusOK, listJSON), nil
+					}
+					if inFlight.Add(1) == maxParallel {
+						cancel()
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}),
+			},
+		}
+
+		got, err := c.Poll(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != n {
+			t.Fatalf("samples = %d, want %d", len(got), n)
+		}
+		wantPorts := []uint16{8080, 9001}
+		for i, sm := range got {
+			if !sm.Missing || !slices.Equal(sm.Ports, wantPorts) {
+				t.Fatalf("sample[%d] = %+v, want Missing=true Ports=%v", i, sm, wantPorts)
+			}
+		}
+	})
+}
 
 func TestMemoryUsageDropsInactiveFile(t *testing.T) {
 	got := memoryUsage(5000, map[string]float64{"inactive_file": 1000})
@@ -38,7 +215,13 @@ func TestPollReadsRunningContainers(t *testing.T) {
 		case r.URL.Path == "/containers/json":
 			_, _ = w.Write([]byte(`[
 				{"Id":"abc","Names":["/web"],"State":"running",
-				 "Ports":[{"PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},{"PrivatePort":5432,"Type":"tcp"}]},
+				 "Ports":[
+				   {"IP":"0.0.0.0","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},
+				   {"IP":"::","PrivatePort":8080,"PublicPort":9001,"Type":"tcp"},
+				   {"PrivatePort":5432,"Type":"tcp"},
+				   {"IP":"::","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},
+				   {"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"}
+				 ]},
 				{"Id":"old","Names":["/old"],"State":"exited"}
 			]`))
 		case r.URL.Path == "/containers/abc/stats":
@@ -65,8 +248,9 @@ func TestPollReadsRunningContainers(t *testing.T) {
 	if sm.Name != "web" || sm.Mem != 4000 || sm.Online != 4 || sm.Rx != 10 || sm.Tx != 4 {
 		t.Fatalf("sample = %+v", sm)
 	}
-	if len(sm.Ports) != 1 || sm.Ports[0] != 9001 {
-		t.Fatalf("ports = %v, want [9001]", sm.Ports)
+	wantPorts := []uint16{8080, 9001}
+	if !slices.Equal(sm.Ports, wantPorts) {
+		t.Fatalf("ports = %v, want %v", sm.Ports, wantPorts)
 	}
 	var st State
 	model := st.Observe(time.Unix(0, 0), got)
