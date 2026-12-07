@@ -145,7 +145,21 @@ func loadAndInitConfig(stateDir string) (config.Config, error) {
 }
 
 func startEngine(ctx context.Context, stateDir string, cfg config.Config, verbose bool) (already bool, pid int, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, 0, err
+	}
+
+	unlock, err := lockFile(engineLockPath(stateDir))
+	if err != nil {
+		return false, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		unlock()
+		return false, 0, err
+	}
+
 	if existingPID, ok := enginePID(stateDir); ok {
+		unlock()
 		if dockersock.Ping(cfg.Socket) {
 			return true, existingPID, nil
 		}
@@ -161,6 +175,7 @@ func startEngine(ctx context.Context, stateDir string, cfg config.Config, verbos
 	firstLaunch := dirEmpty(cfg.CacheDir)
 
 	pid, err = spawn(stateDir, EngineCommand, config.LogFile, config.PidFile)
+	unlock()
 	if err != nil {
 		return false, 0, err
 	}
@@ -183,7 +198,12 @@ func startEngine(ctx context.Context, stateDir string, cfg config.Config, verbos
 	}
 	if err != nil {
 		terminate(pid, false)
-		_ = os.Remove(pidPath(stateDir))
+		if u, lockErr := lockFile(engineLockPath(stateDir)); lockErr == nil {
+			_ = removePIDIfMatch(pidPath(stateDir), pid)
+			u()
+		} else {
+			_ = removePIDIfMatch(pidPath(stateDir), pid)
+		}
 		if !verbose && !errors.Is(err, context.Canceled) {
 			if snippet := bytes.TrimSpace(lastNLines(readFromOffset(logPath, startOff), 20)); len(snippet) > 0 {
 				fmt.Fprintf(os.Stderr, "\nRecent engine log:\n%s\n\n", snippet)
@@ -203,15 +223,27 @@ func dirEmpty(path string) bool {
 }
 
 func ensureMenu(stateDir string) error {
+	unlock, err := lockFile(menuLockPath(stateDir))
+	if err != nil {
+		return err
+	}
 	if _, ok := menuPID(stateDir); ok {
+		unlock()
 		return nil
 	}
 	pid, err := spawn(stateDir, MenuCommand, config.MenuLogFile, config.MenuPidFile)
+	unlock()
 	if err != nil {
 		return err
 	}
 	time.Sleep(400 * time.Millisecond)
 	if !alive(pid) || !isMarked(pid, MenuCommand, "menu") {
+		if u, lockErr := lockFile(menuLockPath(stateDir)); lockErr == nil {
+			_ = removePIDIfMatch(menuPidPath(stateDir), pid)
+			u()
+		} else {
+			_ = removePIDIfMatch(menuPidPath(stateDir), pid)
+		}
 		return fmt.Errorf("menu exited; see %s", filepath.Join(stateDir, config.MenuLogFile))
 	}
 	return nil
@@ -278,6 +310,16 @@ func Stop(stateDir string, opts StopOptions) error {
 
 // StopEngine signals the engine and waits for it to exit.
 func StopEngine(stateDir string, force bool) (wasRunning bool, killed bool, err error) {
+	if !force {
+		if _, err := os.Stat(stateDir); os.IsNotExist(err) {
+			return false, false, nil
+		}
+		unlock, err := lockFile(engineLockPath(stateDir))
+		if err != nil {
+			return false, false, err
+		}
+		defer unlock()
+	}
 	pid, ok := enginePID(stateDir)
 	if !ok {
 		return false, false, nil
@@ -288,6 +330,14 @@ func StopEngine(stateDir string, force bool) (wasRunning bool, killed bool, err 
 
 // StopMenu signals the menu bar process and waits briefly for it to exit.
 func StopMenu(stateDir string) (wasRunning bool, err error) {
+	if _, err := os.Stat(stateDir); os.IsNotExist(err) {
+		return false, nil
+	}
+	unlock, err := lockFile(menuLockPath(stateDir))
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	pid, ok := menuPID(stateDir)
 	if !ok {
 		return false, nil
@@ -304,7 +354,7 @@ func stopPID(pid int, path string, timeout time.Duration, force bool) (killed bo
 	if force {
 		_ = proc.Signal(syscall.SIGKILL)
 		time.Sleep(200 * time.Millisecond)
-		_ = os.Remove(path)
+		_ = removePIDIfMatch(path, pid)
 		return true, nil
 	}
 	if err := proc.Signal(syscall.SIGTERM); err != nil && alive(pid) {
@@ -313,14 +363,14 @@ func stopPID(pid int, path string, timeout time.Duration, force bool) (killed bo
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !alive(pid) {
-			_ = os.Remove(path)
+			_ = removePIDIfMatch(path, pid)
 			return false, nil
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
 	_ = proc.Signal(syscall.SIGKILL)
 	time.Sleep(200 * time.Millisecond)
-	_ = os.Remove(path)
+	_ = removePIDIfMatch(path, pid)
 	return true, nil
 }
 

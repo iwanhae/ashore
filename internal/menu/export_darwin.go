@@ -10,71 +10,71 @@ package menu
 import "C"
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"ashore/internal/config"
+	"ashore/internal/dockerctx"
 	"ashore/internal/supervisor"
 )
 
 var (
-	menuDir  string
-	quitOnce sync.Once
+	menuDir       string
+	menuLifecycle = newLifecycleController()
 )
+
+func newLifecycleController() *lifecycleController {
+	return &lifecycleController{
+		startTimeout: 15 * time.Minute,
+		ensureEngine: supervisor.EnsureEngine,
+		ensureCtx:    ensureDockerContext,
+		stopEngine: func(dir string) error {
+			_, _, err := supervisor.StopEngine(dir, false)
+			return err
+		},
+		restartEng: supervisor.RestartEngine,
+		removePID: func(dir string) {
+			_ = supervisor.RemovePIDIfMatch(filepath.Join(dir, config.MenuPidFile), os.Getpid())
+		},
+		stopMenu: func() {
+			C.AshoreMenuStop()
+		},
+		poke: poke,
+		logf: func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, format, args...)
+		},
+	}
+}
+
+func ensureDockerContext(dir string) {
+	cfg, err := config.Load(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ashore: load config: %v\n", err)
+		return
+	}
+	if _, err := dockerctx.Ensure(cfg.Socket); err != nil {
+		fmt.Fprintf(os.Stderr, "ashore: configure docker context: %v\n", err)
+	}
+}
 
 //export ashoreOnStart
 func ashoreOnStart() {
-	dir := menuDir
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-		if err := supervisor.EnsureEngine(ctx, dir); err != nil {
-			fmt.Fprintf(os.Stderr, "ashore: start engine: %v\n", err)
-		}
-		poke()
-	}()
+	menuLifecycle.Start(menuDir)
 }
 
 //export ashoreOnStop
 func ashoreOnStop() {
-	dir := menuDir
-	go func() {
-		if _, _, err := supervisor.StopEngine(dir, false); err != nil {
-			fmt.Fprintf(os.Stderr, "ashore: stop engine: %v\n", err)
-		}
-		poke()
-	}()
+	menuLifecycle.Stop(menuDir)
 }
 
 //export ashoreOnRestart
 func ashoreOnRestart() {
-	dir := menuDir
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-		if err := supervisor.RestartEngine(ctx, dir); err != nil {
-			fmt.Fprintf(os.Stderr, "ashore: restart engine: %v\n", err)
-		}
-		poke()
-	}()
+	menuLifecycle.Restart(menuDir)
 }
 
 //export ashoreOnQuit
 func ashoreOnQuit() {
-	quitOnce.Do(func() {
-		dir := menuDir
-		go func() {
-			if dir != "" {
-				if _, _, err := supervisor.StopEngine(dir, false); err != nil {
-					fmt.Fprintf(os.Stderr, "ashore: stop engine: %v\n", err)
-				}
-				_ = os.Remove(filepath.Join(dir, config.MenuPidFile))
-			}
-			C.AshoreMenuStop()
-		}()
-	})
+	menuLifecycle.Quit(menuDir)
 }

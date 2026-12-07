@@ -17,6 +17,9 @@ const (
 	EngineCommand = "__engine"
 	// MenuCommand is the internal subcommand used to run the detached menu bar.
 	MenuCommand = "__menu"
+
+	engineLockFile = "engine.lock"
+	menuLockFile   = "menu.lock"
 )
 
 func pidPath(stateDir string) string {
@@ -25,6 +28,14 @@ func pidPath(stateDir string) string {
 
 func menuPidPath(stateDir string) string {
 	return filepath.Join(stateDir, config.MenuPidFile)
+}
+
+func engineLockPath(stateDir string) string {
+	return filepath.Join(stateDir, engineLockFile)
+}
+
+func menuLockPath(stateDir string) string {
+	return filepath.Join(stateDir, menuLockFile)
 }
 
 func writePID(stateDir string, pid int) error {
@@ -76,6 +87,29 @@ func EnginePID(stateDir string) (int, bool) { return enginePID(stateDir) }
 // MenuPID is the live menu process, if the pid file still names one.
 func MenuPID(stateDir string) (int, bool) { return menuPID(stateDir) }
 
+// RemovePIDIfMatch removes path only if it still records pid.
+func RemovePIDIfMatch(path string, pid int) error {
+	return removePIDIfMatch(path, pid)
+}
+
+func removePIDIfMatch(path string, pid int) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	got, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || got != pid {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func markedPID(stateDir, name string, markers ...string) (int, bool) {
 	path := filepath.Join(stateDir, name)
 	pid, err := readNamedPID(stateDir, name)
@@ -86,7 +120,7 @@ func markedPID(stateDir, name string, markers ...string) (int, bool) {
 		return 0, false
 	}
 	if !isMarked(pid, markers...) {
-		_ = os.Remove(path)
+		_ = removePIDIfMatch(path, pid)
 		return 0, false
 	}
 	return pid, true

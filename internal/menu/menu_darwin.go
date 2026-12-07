@@ -45,11 +45,13 @@ func Run(ctx context.Context, stateDir string) error {
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
 		return err
 	}
-	defer os.Remove(pidPath)
+	defer supervisor.RemovePIDIfMatch(pidPath, os.Getpid())
 
 	C.AshoreMenuInit()
 	go func() {
 		<-ctx.Done()
+		menuLifecycle.Cancel()
+		_ = supervisor.RemovePIDIfMatch(pidPath, os.Getpid())
 		C.AshoreMenuStop()
 	}()
 	go sampleLoop(ctx, stateDir)
