@@ -124,7 +124,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func parseFlags(fs *flag.FlagSet, args []string, maxPositional int, stderr io.Writer) (int, bool) {
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0, false
 		}
@@ -136,6 +136,63 @@ func parseFlags(fs *flag.FlagSet, args []string, maxPositional int, stderr io.Wr
 		return 2, false
 	}
 	return 0, true
+}
+
+// reorderFlagArgs moves flags appearing after positional arguments ahead of a
+// "--" terminator so flag.FlagSet parses interspersed flags while keeping
+// fs.Args() in original positional order. Anything after an explicit "--"
+// stays strictly positional.
+func reorderFlagArgs(fs *flag.FlagSet, args []string) []string {
+	var flagArgs, posArgs []string
+	missingValue := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if len(a) < 2 || a[0] != '-' {
+			posArgs = append(posArgs, a)
+			continue
+		}
+		numMinuses := 1
+		if a[1] == '-' {
+			numMinuses = 2
+		}
+		name := a[numMinuses:]
+		if len(name) == 0 || name[0] == '-' || name[0] == '=' {
+			flagArgs = append(flagArgs, a)
+			continue
+		}
+		name, _, hasValue := strings.Cut(name, "=")
+		flagArgs = append(flagArgs, a)
+		if hasValue {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil || isBoolFlag(f) {
+			continue
+		}
+		if i+1 < len(args) {
+			flagArgs = append(flagArgs, args[i+1])
+			i++
+		} else {
+			missingValue = true
+		}
+	}
+	if len(posArgs) == 0 || missingValue {
+		return flagArgs
+	}
+	reordered := make([]string, 0, len(flagArgs)+1+len(posArgs))
+	reordered = append(reordered, flagArgs...)
+	reordered = append(reordered, "--")
+	reordered = append(reordered, posArgs...)
+	return reordered
+}
+
+func isBoolFlag(f *flag.Flag) bool {
+	bf, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && bf.IsBoolFlag()
 }
 
 func runStart(ctx context.Context, stateDir string, args []string, stderr io.Writer) (int, error) {

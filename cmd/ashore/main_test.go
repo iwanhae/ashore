@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -118,5 +120,315 @@ func TestStatusStoppedExitsNonZero(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Status:   stopped") {
 		t.Fatalf("status output = %q", out.String())
+	}
+}
+
+func TestParseFlagsInterspersed(t *testing.T) {
+	tests := []struct {
+		name           string
+		args           []string
+		maxPositional  int
+		wantCode       int
+		wantOK         bool
+		wantRestart    bool
+		wantTail       int
+		wantPos        []string
+		wantStderrPart string
+	}{
+		{
+			name:          "leading bool flag",
+			args:          []string{"--restart", "pos1"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantRestart:   true,
+			wantTail:      100,
+			wantPos:       []string{"pos1"},
+		},
+		{
+			name:          "trailing bool flag",
+			args:          []string{"pos1", "--restart"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantRestart:   true,
+			wantTail:      100,
+			wantPos:       []string{"pos1"},
+		},
+		{
+			name:          "bool flag between positionals",
+			args:          []string{"pos1", "--restart", "pos2"},
+			maxPositional: 2,
+			wantOK:        true,
+			wantRestart:   true,
+			wantTail:      100,
+			wantPos:       []string{"pos1", "pos2"},
+		},
+		{
+			name:          "inline bool flag false",
+			args:          []string{"pos1", "--restart=false"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantRestart:   false,
+			wantTail:      100,
+			wantPos:       []string{"pos1"},
+		},
+		{
+			name:          "trailing value flag separate arg",
+			args:          []string{"pos1", "-n", "42"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantTail:      42,
+			wantPos:       []string{"pos1"},
+		},
+		{
+			name:          "trailing value flag equals syntax",
+			args:          []string{"pos1", "--tail=25"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantTail:      25,
+			wantPos:       []string{"pos1"},
+		},
+		{
+			name:          "value flag with negative integer after positional",
+			args:          []string{"pos1", "-n", "-5"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantTail:      -5,
+			wantPos:       []string{"pos1"},
+		},
+		{
+			name:           "dangling value flag after positional",
+			args:           []string{"pos1", "-n"},
+			maxPositional:  1,
+			wantCode:       2,
+			wantOK:         false,
+			wantStderrPart: "flag needs an argument",
+		},
+		{
+			name:           "unknown trailing flag",
+			args:           []string{"pos1", "--bogus"},
+			maxPositional:  1,
+			wantCode:       2,
+			wantOK:         false,
+			wantStderrPart: "flag provided but not defined",
+		},
+		{
+			name:           "bad flag syntax after positional",
+			args:           []string{"pos1", "---bad"},
+			maxPositional:  1,
+			wantCode:       2,
+			wantOK:         false,
+			wantStderrPart: "bad flag syntax",
+		},
+		{
+			name:           "excess positional with trailing flag",
+			args:           []string{"pos1", "pos2", "--restart"},
+			maxPositional:  1,
+			wantCode:       2,
+			wantOK:         false,
+			wantStderrPart: `unexpected argument "pos2"`,
+		},
+		{
+			name:          "double dash treats dash-prefixed arg as positional",
+			args:          []string{"--", "-weird"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantTail:      100,
+			wantPos:       []string{"-weird"},
+		},
+		{
+			name:          "flag before double dash and flag-like positional after",
+			args:          []string{"--restart", "--", "--bogus"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantRestart:   true,
+			wantTail:      100,
+			wantPos:       []string{"--bogus"},
+		},
+		{
+			name:          "positional before double dash and flag after",
+			args:          []string{"pos1", "--", "--restart"},
+			maxPositional: 2,
+			wantOK:        true,
+			wantRestart:   false,
+			wantTail:      100,
+			wantPos:       []string{"pos1", "--restart"},
+		},
+		{
+			name:          "help after double dash is positional",
+			args:          []string{"--", "--help"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantTail:      100,
+			wantPos:       []string{"--help"},
+		},
+		{
+			name:          "single dash is positional",
+			args:          []string{"-", "--restart"},
+			maxPositional: 1,
+			wantOK:        true,
+			wantRestart:   true,
+			wantTail:      100,
+			wantPos:       []string{"-"},
+		},
+		{
+			name:          "trailing --help",
+			args:          []string{"pos1", "--help"},
+			maxPositional: 1,
+			wantCode:      0,
+			wantOK:        false,
+		},
+		{
+			name:          "trailing -h",
+			args:          []string{"pos1", "-h"},
+			maxPositional: 1,
+			wantCode:      0,
+			wantOK:        false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var restart bool
+			tail := 100
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			fs.BoolVar(&restart, "restart", false, "restart")
+			fs.IntVar(&tail, "n", 100, "tail")
+			fs.IntVar(&tail, "tail", 100, "tail")
+
+			var stderr bytes.Buffer
+			code, ok := parseFlags(fs, tc.args, tc.maxPositional, &stderr)
+			if code != tc.wantCode || ok != tc.wantOK {
+				t.Fatalf("parseFlags(%v) = (%d, %v), want (%d, %v); stderr=%q",
+					tc.args, code, ok, tc.wantCode, tc.wantOK, stderr.String())
+			}
+			if tc.wantStderrPart != "" && !strings.Contains(stderr.String(), tc.wantStderrPart) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.wantStderrPart)
+			}
+			if !tc.wantOK {
+				return
+			}
+			if restart != tc.wantRestart {
+				t.Fatalf("restart = %v, want %v", restart, tc.wantRestart)
+			}
+			if tail != tc.wantTail {
+				t.Fatalf("tail = %d, want %d", tail, tc.wantTail)
+			}
+			if !slices.Equal(fs.Args(), tc.wantPos) {
+				t.Fatalf("fs.Args() = %v, want %v", fs.Args(), tc.wantPos)
+			}
+		})
+	}
+}
+
+func TestMountAndConfigTrailingFlags(t *testing.T) {
+	setTempStateDir(t)
+	hostDir1 := t.TempDir()
+	hostDir2 := t.TempDir()
+
+	var out, errBuf bytes.Buffer
+	// mount add <dir> --restart
+	if code := run([]string{"mount", "add", hostDir1, "--restart"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount add <dir> --restart returned %d: %s", code, errBuf.String())
+	}
+
+	// mount add --restart <dir>
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "add", "--restart", hostDir2}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount add --restart <dir> returned %d: %s", code, errBuf.String())
+	}
+
+	// Verify both mounts are listed
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "ls"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount ls returned %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), hostDir1) || !strings.Contains(out.String(), hostDir2) {
+		t.Fatalf("mount ls missing added dirs:\n%s", out.String())
+	}
+
+	// mount rm <dir> --restart
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "rm", hostDir1, "--restart"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount rm <dir> --restart returned %d: %s", code, errBuf.String())
+	}
+
+	// config set memory 4g --restart
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"config", "set", "memory", "4g", "--restart"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("config set memory 4g --restart returned %d: %s", code, errBuf.String())
+	}
+
+	// config set menu false --restart
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"config", "set", "menu", "false", "--restart"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("config set menu false --restart returned %d: %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"config", "show"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("config show returned %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "4096 MB") {
+		t.Fatalf("config show missing 4096 MB:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "Menu bar:     false") {
+		t.Fatalf("config show missing Menu bar: false:\n%s", out.String())
+	}
+
+	// Unknown trailing flags must still be rejected with exit code 2
+	for _, args := range [][]string{
+		{"mount", "add", hostDir1, "--bogus"},
+		{"mount", "rm", hostDir2, "--bogus"},
+		{"config", "set", "memory", "4g", "--bogus"},
+		{"mount", "add", hostDir1, "--", "--restart"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(args, strings.NewReader(""), &out, &errBuf); code != 2 {
+			t.Fatalf("%v returned %d, want 2 (stderr=%q)", args, code, errBuf.String())
+		}
+	}
+
+	// -- terminator allows a dash-prefixed directory path
+	dashParent := t.TempDir()
+	dashDir := filepath.Join(dashParent, "-weird")
+	if err := os.Mkdir(dashDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dashParent)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "add", "--", "-weird"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount add -- -weird returned %d: %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "rm", "--restart", "--", "-weird"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount rm --restart -- -weird returned %d: %s", code, errBuf.String())
+	}
+
+	// --help before and after positional args exits 0
+	for _, args := range [][]string{
+		{"mount", "add", "--help"},
+		{"mount", "add", hostDir1, "--help"},
+		{"mount", "rm", "--help"},
+		{"mount", "rm", hostDir1, "--help"},
+		{"config", "set", "--help"},
+		{"config", "set", "memory", "4g", "--help"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(args, strings.NewReader(""), &out, &errBuf); code != 0 {
+			t.Fatalf("%v returned %d, want 0 (stderr=%q)", args, code, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "Usage:") {
+			t.Fatalf("%v missing usage in stderr: %q", args, errBuf.String())
+		}
 	}
 }
