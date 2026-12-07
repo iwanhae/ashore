@@ -22,7 +22,7 @@ import (
 	"ashore/internal/supervisor"
 )
 
-func newLifecycleController(poke func()) *lifecycleController {
+func newLifecycleController(poke func(), errs *errorTracker) *lifecycleController {
 	return &lifecycleController{
 		startTimeout: 15 * time.Minute,
 		ensureEngine: supervisor.EnsureEngine,
@@ -39,6 +39,19 @@ func newLifecycleController(poke func()) *lifecycleController {
 			C.AshoreMenuStop()
 		},
 		poke: poke,
+		onActionStart: func(op string) {
+			if errs != nil {
+				errs.ActionStart(op)
+			}
+			if poke != nil {
+				poke()
+			}
+		},
+		onError: func(msg string) {
+			if errs != nil {
+				errs.RecordMessage(msg)
+			}
+		},
 		logf: func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, format, args...)
 		},

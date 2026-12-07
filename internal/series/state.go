@@ -23,6 +23,7 @@ type Sample struct {
 // Model is the JSON document the menu panel draws.
 type Model struct {
 	State string `json:"state"`
+	Error string `json:"error,omitempty"`
 	Total Row    `json:"total"`
 	Rows  []Row  `json:"rows"`
 }

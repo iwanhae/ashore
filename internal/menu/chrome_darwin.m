@@ -1,5 +1,19 @@
 #import "panel_internal.h"
 
+static void openEngineLog(void) {
+	NSString *dir = NSProcessInfo.processInfo.environment[@"ASHORE_STATE_DIR"];
+	dir = [dir stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (dir.length == 0) {
+		dir = [NSHomeDirectory() stringByAppendingPathComponent:@".ashore"];
+	}
+	NSString *logPath = [dir stringByAppendingPathComponent:@"engine.log"];
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *target = [fm fileExistsAtPath:logPath] ? logPath : dir;
+	if ([fm fileExistsAtPath:target]) {
+		[[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:target]];
+	}
+}
+
 @implementation AshoreFlippedView
 - (BOOL)isFlipped { return YES; }
 @end
@@ -17,20 +31,24 @@
 - (void)drawRect:(NSRect)dirty {
 	(void)dirty;
 	NSString *state = self.model[@"state"] ?: @"stopped";
+	NSString *err = modelError(self.model);
 	self.accessibilityRole = NSAccessibilityStaticTextRole;
 	self.accessibilityLabel = @"Ashore";
-	self.accessibilityValue = state;
-	[self drawHeader:state];
+	self.accessibilityValue = err != nil ? [NSString stringWithFormat:@"%@: %@", state, err] : state;
+	[self drawHeader:state hasError:err != nil];
+	if (err != nil) {
+		[self drawErrorBanner:err];
+	}
 	if (![state isEqualToString:@"running"]) {
 		return;
 	}
-	CGFloat top = kPad + kHeader + kAfterHeader;
+	CGFloat top = kPad + kHeader + errorSectionHeight(self.model) + kAfterHeader;
 	[self drawAggregateAtY:top];
 }
 
-- (void)drawHeader:(NSString *)state {
+- (void)drawHeader:(NSString *)state hasError:(BOOL)hasError {
 	NSString *word = @"Stopped";
-	NSColor *dot = NSColor.tertiaryLabelColor;
+	NSColor *dot = hasError ? NSColor.systemRedColor : NSColor.tertiaryLabelColor;
 	if ([state isEqualToString:@"running"]) {
 		word = @"Running";
 		dot = NSColor.systemGreenColor;
@@ -46,6 +64,42 @@
 		 NSTextAlignmentLeft);
 	drawText(word, NSMakeRect(kWidth - kPad - 90, kPad, 90, kHeader),
 		 [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor, NSTextAlignmentRight);
+}
+
+- (void)drawErrorBanner:(NSString *)msg {
+	NSRect rect = errorBannerRect(self.model);
+	if (NSIsEmptyRect(rect)) {
+		return;
+	}
+	BOOL dark = [self dark];
+	NSColor *accent = NSColor.systemRedColor;
+	NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:8 yRadius:8];
+	[[accent colorWithAlphaComponent:dark ? 0.22 : 0.14] setFill];
+	[bg fill];
+	NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5) xRadius:7.5 yRadius:7.5];
+	border.lineWidth = 1;
+	[[accent colorWithAlphaComponent:dark ? 0.45 : 0.30] setStroke];
+	[border stroke];
+
+	CGFloat textX = NSMinX(rect) + kErrorPadX;
+	CGFloat textW = NSWidth(rect) - 2 * kErrorPadX;
+	CGFloat msgH = errorMessageHeight(msg);
+	NSRect msgRect = NSMakeRect(textX, NSMinY(rect) + kErrorPadY, textW, msgH);
+	NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+	style.alignment = NSTextAlignmentLeft;
+	style.lineBreakMode = NSLineBreakByWordWrapping;
+	[msg drawWithRect:msgRect
+		  options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+	       attributes:@{
+		       NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
+		       NSForegroundColorAttributeName: NSColor.labelColor,
+		       NSParagraphStyleAttributeName: style,
+	       }
+		  context:nil];
+
+	CGFloat hintY = NSMaxY(msgRect) + kErrorHintGap;
+	drawText(@"Open engine.log", NSMakeRect(textX, hintY, textW, kErrorHintHeight),
+		 [NSFont systemFontOfSize:10.5], NSColor.secondaryLabelColor, NSTextAlignmentLeft);
 }
 
 - (void)drawAggregateAtY:(CGFloat)y {
@@ -107,6 +161,32 @@
 }
 
 - (BOOL)isAccessibilityElement { return YES; }
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+	(void)event;
+	return YES;
+}
+
+- (void)resetCursorRects {
+	[super resetCursorRects];
+	NSRect banner = errorBannerRect(self.model);
+	if (!NSIsEmptyRect(banner)) {
+		[self addCursorRect:banner cursor:[NSCursor pointingHandCursor]];
+	}
+}
+
+- (void)mouseDown:(NSEvent *)event {
+	NSRect banner = errorBannerRect(self.model);
+	if (!NSIsEmptyRect(banner)) {
+		NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+		if (NSPointInRect(pt, banner)) {
+			openEngineLog();
+			ashoreClosePanel();
+			return;
+		}
+	}
+	[super mouseDown:event];
+}
 
 @end
 
@@ -172,7 +252,8 @@
 	self.chrome.frame = self.bounds;
 	self.chrome.model = self.model;
 	[self.chrome setNeedsDisplay:YES];
-	CGFloat scrollTop = kPad + kHeader + kAfterHeader + kAgg + 8;
+	[self.window invalidateCursorRectsForView:self.chrome];
+	CGFloat scrollTop = kPad + kHeader + errorSectionHeight(self.model) + kAfterHeader + kAgg + 8;
 	self.scroll.hidden = !running;
 	if (running) {
 		// Rows run edge-to-edge and clip at the rounded panel bottom.
@@ -205,9 +286,10 @@
 - (NSImage *)barImage {
 	NSString *state = self.model[@"state"] ?: @"stopped";
 	BOOL live = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
+	BOOL alert = modelError(self.model) != nil;
 	NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect dst) {
 		(void)dst;
-		drawAshoreMark(NSMakeRect(0, 0, 18, 18), live);
+		drawAshoreMark(NSMakeRect(0, 0, 18, 18), live, alert);
 		return YES;
 	}];
 	image.template = YES;

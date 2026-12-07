@@ -31,14 +31,16 @@ type menuApp struct {
 	mu        sync.RWMutex
 	dir       string
 	lifecycle *lifecycleController
+	errors    *errorTracker
 	wake      chan struct{}
 }
 
 func newMenuApp() *menuApp {
 	a := &menuApp{
-		wake: make(chan struct{}, 1),
+		errors: &errorTracker{},
+		wake:   make(chan struct{}, 1),
 	}
-	a.lifecycle = newLifecycleController(a.poke)
+	a.lifecycle = newLifecycleController(a.poke, a.errors)
 	return a
 }
 
@@ -105,7 +107,8 @@ func sampleLoop(ctx context.Context, stateDir string) {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
-		publish(takeSample(stateDir, &st, &client, &socket, &last))
+		model := takeSample(stateDir, &st, &client, &socket, &last)
+		publish(app.errors.Observe(model))
 		select {
 		case <-ctx.Done():
 			return

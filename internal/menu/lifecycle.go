@@ -21,15 +21,17 @@ type lifecycleController struct {
 	activeGen    uint64
 	activeCancel context.CancelFunc
 
-	startTimeout time.Duration
-	ensureEngine func(ctx context.Context, dir string) error
-	ensureCtx    func(dir string)
-	stopEngine   func(dir string) error
-	restartEng   func(ctx context.Context, dir string) error
-	removePID    func(dir string)
-	stopMenu     func()
-	poke         func()
-	logf         func(format string, args ...any)
+	startTimeout  time.Duration
+	ensureEngine  func(ctx context.Context, dir string) error
+	ensureCtx     func(dir string)
+	stopEngine    func(dir string) error
+	restartEng    func(ctx context.Context, dir string) error
+	removePID     func(dir string)
+	stopMenu      func()
+	poke          func()
+	onActionStart func(op string)
+	onError       func(string)
+	logf          func(format string, args ...any)
 }
 
 func (c *lifecycleController) timeout() time.Duration {
@@ -48,6 +50,23 @@ func (c *lifecycleController) log(format string, args ...any) {
 func (c *lifecycleController) notify() {
 	if c.poke != nil {
 		c.poke()
+	}
+}
+
+func (c *lifecycleController) actionStarted(op string) {
+	if c.onActionStart != nil {
+		c.onActionStart(op)
+	}
+}
+
+func (c *lifecycleController) reportError(op string, err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	if c.onError != nil {
+		if msg := conciseError(op, err); msg != "" {
+			c.onError(msg)
+		}
 	}
 }
 
@@ -94,6 +113,7 @@ func (c *lifecycleController) Start(dir string) {
 	c.activeOp = "start"
 	c.activeCancel = cancel
 	c.stateMu.Unlock()
+	c.actionStarted("start")
 
 	go func() {
 		defer cancel()
@@ -108,6 +128,9 @@ func (c *lifecycleController) Start(dir string) {
 			if err := c.ensureEngine(ctx, dir); err != nil {
 				if !errors.Is(err, context.Canceled) {
 					c.log("ashore: start engine: %v\n", err)
+					if !c.shouldSkip(gen) {
+						c.reportError("start", err)
+					}
 				}
 			} else if ctx.Err() == nil && !c.shouldSkip(gen) && c.ensureCtx != nil {
 				c.ensureCtx(dir)
@@ -133,6 +156,7 @@ func (c *lifecycleController) Stop(dir string) {
 	c.activeOp = "stop"
 	c.activeCancel = nil
 	c.stateMu.Unlock()
+	c.actionStarted("stop")
 
 	go func() {
 		c.opMu.Lock()
@@ -144,7 +168,12 @@ func (c *lifecycleController) Stop(dir string) {
 		}
 		if c.stopEngine != nil {
 			if err := c.stopEngine(dir); err != nil {
-				c.log("ashore: stop engine: %v\n", err)
+				if !errors.Is(err, context.Canceled) {
+					c.log("ashore: stop engine: %v\n", err)
+					if !c.shouldSkip(gen) {
+						c.reportError("stop", err)
+					}
+				}
 			}
 		}
 		c.notify()
@@ -168,6 +197,7 @@ func (c *lifecycleController) Restart(dir string) {
 	c.activeOp = "restart"
 	c.activeCancel = cancel
 	c.stateMu.Unlock()
+	c.actionStarted("restart")
 
 	go func() {
 		defer cancel()
@@ -182,6 +212,9 @@ func (c *lifecycleController) Restart(dir string) {
 			if err := c.restartEng(ctx, dir); err != nil {
 				if !errors.Is(err, context.Canceled) {
 					c.log("ashore: restart engine: %v\n", err)
+					if !c.shouldSkip(gen) {
+						c.reportError("restart", err)
+					}
 				}
 			} else if ctx.Err() == nil && !c.shouldSkip(gen) && c.ensureCtx != nil {
 				c.ensureCtx(dir)
@@ -208,6 +241,7 @@ func (c *lifecycleController) Quit(dir string) {
 	c.activeOp = "quit"
 	c.activeCancel = nil
 	c.stateMu.Unlock()
+	c.actionStarted("quit")
 
 	go func() {
 		c.opMu.Lock()
