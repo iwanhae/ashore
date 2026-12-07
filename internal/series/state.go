@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-const maxRows = 6
-
 // Sample is one container's counters at a single poll.
 type Sample struct {
 	ID, Name string
@@ -26,7 +24,6 @@ type Model struct {
 	State string `json:"state"`
 	Total Row    `json:"total"`
 	Rows  []Row  `json:"rows"`
-	More  int    `json:"more,omitempty"`
 }
 
 // Row is one line of current values plus 100-point histories.
@@ -191,11 +188,6 @@ func (s *State) Observe(now time.Time, samples []Sample) Model {
 		}
 		return ids[i] < ids[j]
 	})
-	more := 0
-	if len(ids) > maxRows {
-		more = len(ids) - maxRows
-		ids = ids[:maxRows]
-	}
 	rows := make([]Row, 0, len(ids))
 	for _, id := range ids {
 		rows = append(rows, rowFrom(s.byID[id]))
@@ -213,7 +205,6 @@ func (s *State) Observe(now time.Time, samples []Sample) Model {
 			TxH:  s.totalTx.History(),
 		},
 		Rows: rows,
-		More: more,
 	}
 }
 

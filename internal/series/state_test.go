@@ -55,17 +55,17 @@ func TestObserveEmptyIsZeroAndStopClears(t *testing.T) {
 	}
 }
 
-func TestObserveSortsAndCapsRows(t *testing.T) {
+func TestObserveSortsAndReturnsAllRows(t *testing.T) {
 	var s State
 	samples := make([]Sample, 0, 8)
 	for _, name := range []string{"m", "a", "z", "b", "c", "d", "e", "f"} {
 		samples = append(samples, Sample{ID: name, Name: name, Mem: 1, MemOK: true})
 	}
 	m := s.Observe(time.Unix(0, 0), samples)
-	if m.More != 2 || len(m.Rows) != maxRows {
-		t.Fatalf("more = %d rows = %d", m.More, len(m.Rows))
+	if len(m.Rows) != 8 {
+		t.Fatalf("rows = %d, want 8", len(m.Rows))
 	}
-	if m.Rows[0].Name != "a" || m.Rows[1].Name != "b" {
-		t.Fatalf("order = %s %s", m.Rows[0].Name, m.Rows[1].Name)
+	if m.Rows[0].Name != "a" || m.Rows[1].Name != "b" || m.Rows[7].Name != "z" {
+		t.Fatalf("order = %s %s %s", m.Rows[0].Name, m.Rows[1].Name, m.Rows[7].Name)
 	}
 }

@@ -108,17 +108,28 @@ func runningFixture() series.Model {
 	jobMem := wave(n, func(i int) float64 { return 22 * (1 << 20) })
 	jobRx := wave(n, func(i int) float64 { return 2 * (1 << 10) })
 	jobTx := wave(n, func(i int) float64 { return 400 })
+	rows := []series.Row{
+		{Name: "web", CPU: "20%", Mem: "48 MB", Rx: "6.0 KB/s", Tx: "1.5 KB/s", CPUH: webCPU, MemH: webMem, RxH: webRx, TxH: webTx},
+		{Name: "worker", CPU: "9.8%", Mem: "22 MB", Rx: "2.0 KB/s", Tx: "400 B/s", CPUH: jobCPU, MemH: jobMem, RxH: jobRx, TxH: jobTx},
+	}
+	// Extra rows so the preview shows the scrolled rows area.
+	for i := 1; i <= 6; i++ {
+		rows = append(rows, series.Row{
+			Name: fmt.Sprintf("task-%d", i),
+			CPU:  "1.2%", Mem: "8 MB", Rx: "120 B/s", Tx: "60 B/s",
+			CPUH: wave(n, func(int) float64 { return 1 + float64(i%4) }),
+			MemH: wave(n, func(int) float64 { return 8 * (1 << 20) }),
+			RxH:  wave(n, func(int) float64 { return 120 }),
+			TxH:  wave(n, func(int) float64 { return 60 }),
+		})
+	}
 	return series.Model{
 		State: "running",
 		Total: series.Row{
 			CPU: "32%", Mem: "92 MB", Rx: "22 KB/s", Tx: "4.8 KB/s",
 			CPUH: cpu, MemH: mem, RxH: rx, TxH: tx,
 		},
-		Rows: []series.Row{
-			{Name: "web", CPU: "20%", Mem: "48 MB", Rx: "6.0 KB/s", Tx: "1.5 KB/s", CPUH: webCPU, MemH: webMem, RxH: webRx, TxH: webTx},
-			{Name: "worker", CPU: "9.8%", Mem: "22 MB", Rx: "2.0 KB/s", Tx: "400 B/s", CPUH: jobCPU, MemH: jobMem, RxH: jobRx, TxH: jobTx},
-		},
-		More: 2,
+		Rows: rows,
 	}
 }
 
