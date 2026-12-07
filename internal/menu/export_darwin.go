@@ -20,12 +20,7 @@ import (
 	"ashore/internal/supervisor"
 )
 
-var (
-	menuDir       string
-	menuLifecycle = newLifecycleController()
-)
-
-func newLifecycleController() *lifecycleController {
+func newLifecycleController(poke func()) *lifecycleController {
 	return &lifecycleController{
 		startTimeout: 15 * time.Minute,
 		ensureEngine: supervisor.EnsureEngine,
@@ -61,20 +56,20 @@ func ensureDockerContext(dir string) {
 
 //export ashoreOnStart
 func ashoreOnStart() {
-	menuLifecycle.Start(menuDir)
+	app.lifecycle.Start(app.stateDir())
 }
 
 //export ashoreOnStop
 func ashoreOnStop() {
-	menuLifecycle.Stop(menuDir)
+	app.lifecycle.Stop(app.stateDir())
 }
 
 //export ashoreOnRestart
 func ashoreOnRestart() {
-	menuLifecycle.Restart(menuDir)
+	app.lifecycle.Restart(app.stateDir())
 }
 
 //export ashoreOnQuit
 func ashoreOnQuit() {
-	menuLifecycle.Quit(menuDir)
+	app.lifecycle.Quit(app.stateDir())
 }

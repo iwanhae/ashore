@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -25,6 +26,43 @@ import (
 	"ashore/internal/series"
 	"ashore/internal/supervisor"
 )
+
+type menuApp struct {
+	mu        sync.RWMutex
+	dir       string
+	lifecycle *lifecycleController
+	wake      chan struct{}
+}
+
+func newMenuApp() *menuApp {
+	a := &menuApp{
+		wake: make(chan struct{}, 1),
+	}
+	a.lifecycle = newLifecycleController(a.poke)
+	return a
+}
+
+func (a *menuApp) stateDir() string {
+	a.mu.RLock()
+	dir := a.dir
+	a.mu.RUnlock()
+	return dir
+}
+
+func (a *menuApp) setStateDir(dir string) {
+	a.mu.Lock()
+	a.dir = dir
+	a.mu.Unlock()
+}
+
+func (a *menuApp) poke() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+var app = newMenuApp()
 
 func init() {
 	// AppKit creates windows and the status item on the process main thread.
@@ -40,7 +78,7 @@ func Run(ctx context.Context, stateDir string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
-	menuDir = stateDir
+	app.setStateDir(stateDir)
 	pidPath := filepath.Join(stateDir, config.MenuPidFile)
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
 		return err
@@ -50,7 +88,7 @@ func Run(ctx context.Context, stateDir string) error {
 	C.AshoreMenuInit()
 	go func() {
 		<-ctx.Done()
-		menuLifecycle.Cancel()
+		app.lifecycle.Cancel()
 		_ = supervisor.RemovePIDIfMatch(pidPath, os.Getpid())
 		C.AshoreMenuStop()
 	}()
@@ -72,7 +110,7 @@ func sampleLoop(ctx context.Context, stateDir string) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-		case <-wake:
+		case <-app.wake:
 		}
 	}
 }
@@ -120,13 +158,4 @@ func publish(model series.Model) {
 	cstr := C.CString(string(buf))
 	defer C.free(unsafe.Pointer(cstr))
 	C.AshoreMenuApply(cstr)
-}
-
-var wake = make(chan struct{}, 1)
-
-func poke() {
-	select {
-	case wake <- struct{}{}:
-	default:
-	}
 }
