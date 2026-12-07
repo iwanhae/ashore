@@ -17,17 +17,8 @@ static const CGFloat kRowValues = 28;
 static const CGFloat kRowChart = 18;
 static const CGFloat kRowGap = 10;
 static const CGFloat kRow = kRowName + kRowValues + kRowChart + kRowGap;
-static const CGFloat kButton = 24;
-static const CGFloat kBeforeButtons = 14;
 // The rows viewport never grows past this; extra rows scroll.
 static const CGFloat kRowsMax = 400;
-
-static NSColor *RGB(unsigned hex) {
-	return [NSColor colorWithCalibratedRed:((hex >> 16) & 0xff) / 255.0
-					 green:((hex >> 8) & 0xff) / 255.0
-					  blue:(hex & 0xff) / 255.0
-					 alpha:1];
-}
 
 static BOOL isDark(NSAppearance *appearance) {
 	NSAppearanceName name = [appearance bestMatchFromAppearancesWithNames:@[
@@ -36,10 +27,12 @@ static BOOL isDark(NSAppearance *appearance) {
 	return [name isEqualToString:NSAppearanceNameDarkAqua];
 }
 
-static NSColor *cpuColor(BOOL dark) { return dark ? RGB(0x7EB0D6) : RGB(0x1F4E79); }
-static NSColor *memColor(BOOL dark) { return dark ? RGB(0x7DCAA4) : RGB(0x2F6F4E); }
-static NSColor *rxColor(BOOL dark) { return dark ? RGB(0x8FB4D6) : RGB(0x3D5A80); }
-static NSColor *txColor(BOOL dark) { return dark ? RGB(0xE4C98A) : RGB(0xC4A35A); }
+// Series colors follow the system palette so strokes stay vibrant and legible
+// on the translucent material and adapt to dark mode and contrast settings.
+static NSColor *cpuColor(void) { return NSColor.systemBlueColor; }
+static NSColor *memColor(void) { return NSColor.systemGreenColor; }
+static NSColor *rxColor(void) { return NSColor.systemTealColor; }
+static NSColor *txColor(void) { return NSColor.systemOrangeColor; }
 
 static double chartMax(double m) {
 	if (m < 1e-9) {
@@ -241,9 +234,8 @@ static void drawAshoreMark(NSRect rect, BOOL live) {
 	[surface stroke];
 }
 
-static void drawTrack(NSRect rect, BOOL dark) {
-	NSColor *c = dark ? [NSColor colorWithWhite:1 alpha:0.07] : [NSColor colorWithWhite:0 alpha:0.05];
-	[c setFill];
+static void drawTrack(NSRect rect) {
+	[NSColor.quaternarySystemFillColor setFill];
 	[[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
 }
 
@@ -263,13 +255,12 @@ static CGFloat rowsAreaHeight(NSDictionary *model) {
 }
 
 static CGFloat panelHeight(NSDictionary *model) {
-	CGFloat h = kPad + kHeader + kBeforeButtons + kButton + kPad;
+	CGFloat h = kPad + kHeader + kPad;
 	if ([model[@"state"] isEqualToString:@"running"]) {
 		h += kAfterHeader + kAgg + 8 + rowsAreaHeight(model);
 	}
 	return h;
 }
-
 // AshoreRowsView draws every container row inside the scroll area.
 @interface AshoreRowsView : NSView
 @property(retain) NSArray *rows;
@@ -293,7 +284,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 		return;
 	}
 	BOOL dark = [self dark];
-	CGFloat fill = dark ? 0.30 : 0.16;
+	CGFloat fill = dark ? 0.28 : 0.20;
 	NSFont *name = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
 	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
 	NSFont *badgeFont = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
@@ -314,7 +305,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 		drawText(row[@"name"] ?: @"", NSMakeRect(kPad, top, nameW, kRowName), name, NSColor.labelColor, NSTextAlignmentLeft);
 		NSArray *vals = @[ row[@"cpu"] ?: @"—", row[@"mem"] ?: @"—", arrow(@"↓ ", row[@"rx"]) ];
 		NSArray *hists = @[ row[@"cpuH"] ?: @[], row[@"memH"] ?: @[], row[@"rxH"] ?: @[] ];
-		NSArray *colors = @[ cpuColor(dark), memColor(dark), rxColor(dark) ];
+		NSArray *colors = @[ cpuColor(), memColor(), rxColor() ];
 		CGFloat cy = top + kRowName + kRowValues;
 		for (NSUInteger c = 0; c < 3; c++) {
 			CGFloat x = colX((int)c);
@@ -325,7 +316,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 			if (pair) {
 				second = arrow(@"↑ ", row[@"tx"]);
 				h2 = row[@"txH"];
-				c2 = txColor(dark);
+				c2 = txColor();
 			}
 			CGFloat ay = pair ? cy - 2 * kValue : cy - kValue;
 			drawText(vals[c], NSMakeRect(x, ay, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
@@ -333,7 +324,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 				drawText(second, NSMakeRect(x, cy - kValue, kCol, kValue), value, NSColor.labelColor, NSTextAlignmentRight);
 			}
 			NSRect track = NSMakeRect(x, cy, kCol, kRowChart);
-			drawTrack(track, dark);
+			drawTrack(track);
 			NSRect chart = NSInsetRect(track, 1, 3);
 			NSArray *h1 = hists[c];
 			double maxv = arrayMax(h1);
@@ -350,115 +341,61 @@ static CGFloat panelHeight(NSDictionary *model) {
 	}
 }
 
+- (BOOL)isAccessibilityElement { return NO; }
+
+// VoiceOver reads one element per container row, name first.
+- (NSArray *)accessibilityChildren {
+	NSMutableArray *out = [NSMutableArray array];
+	NSArray *rows = self.rows;
+	if (![rows isKindOfClass:[NSArray class]]) {
+		return out;
+	}
+	for (NSUInteger i = 0; i < rows.count; i++) {
+		NSDictionary *row = rows[i];
+		if (![row isKindOfClass:[NSDictionary class]]) {
+			continue;
+		}
+		NSString *name = [row[@"name"] isKindOfClass:[NSString class]] ? row[@"name"] : @"";
+		NSString *badge = portBadge(row[@"ports"]);
+		NSString *label = badge == nil ? name : [NSString stringWithFormat:@"%@ %@", name, badge];
+		NSString *value = [NSString stringWithFormat:@"CPU %@, memory %@, down %@, up %@",
+			 row[@"cpu"] ?: @"—", row[@"mem"] ?: @"—", row[@"rx"] ?: @"—", row[@"tx"] ?: @"—"];
+		NSRect viewFrame = [self convertRect:NSMakeRect(0, i * kRow, kWidth, kRow) toView:nil];
+		NSRect frame = self.window == nil ? viewFrame : [self.window convertRectToScreen:viewFrame];
+		NSAccessibilityElement *el = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityRowRole
+										    frame:frame
+										    label:label
+										    parent:self];
+		el.accessibilityValue = value;
+		[out addObject:el];
+	}
+	return out;
+}
+
 @end
 
-@interface AshorePanel : NSView
+// AshoreChromeView draws the header, the status dot, and the aggregate charts.
+// It sits on the material above the scrolled rows.
+@interface AshoreChromeView : NSView
 @property(retain) NSDictionary *model;
-@property(retain) NSButton *actionButton;
-@property(retain) NSButton *quitButton;
-@property(retain) NSScrollView *scroll;
-@property(retain) AshoreRowsView *rowsView;
-- (void)applyJSONString:(NSString *)json;
-- (NSImage *)barImage;
 @end
 
-@implementation AshorePanel
+@implementation AshoreChromeView
 
 - (BOOL)isFlipped { return YES; }
 
-- (instancetype)initWithFrame:(NSRect)frame {
-	self = [super initWithFrame:frame];
-	if (self == nil) {
-		return nil;
-	}
-	self.actionButton = [[NSButton alloc] initWithFrame:NSZeroRect];
-	self.actionButton.bezelStyle = NSBezelStyleRounded;
-	self.actionButton.controlSize = NSControlSizeSmall;
-	self.actionButton.target = self;
-	self.actionButton.action = @selector(startStop:);
-	self.actionButton.font = [NSFont systemFontOfSize:12];
-	[self addSubview:self.actionButton];
-
-	self.quitButton = [[NSButton alloc] initWithFrame:NSZeroRect];
-	self.quitButton.bezelStyle = NSBezelStyleRounded;
-	self.quitButton.controlSize = NSControlSizeSmall;
-	self.quitButton.title = @"Quit Menu";
-	self.quitButton.target = self;
-	self.quitButton.action = @selector(quit:);
-	self.quitButton.font = [NSFont systemFontOfSize:12];
-	[self addSubview:self.quitButton];
-
-	self.rowsView = [[AshoreRowsView alloc] initWithFrame:NSZeroRect];
-	self.scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
-	self.scroll.hasVerticalScroller = YES;
-	self.scroll.drawsBackground = NO;
-	self.scroll.hidden = YES;
-	self.scroll.documentView = self.rowsView;
-	[self addSubview:self.scroll];
-
-	self.wantsLayer = YES;
-	self.layer.cornerRadius = 12;
-	self.layer.masksToBounds = YES;
-	self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
-	return self;
-}
-
-- (void)applyJSONString:(NSString *)json {
-	NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
-	id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-	if (![obj isKindOfClass:[NSDictionary class]]) {
-		return;
-	}
-	self.model = obj;
-	NSString *state = self.model[@"state"];
-	BOOL running = [state isEqualToString:@"running"];
-	BOOL stop = running || [state isEqualToString:@"starting"];
-	self.actionButton.title = stop ? @"Stop Engine" : @"Start Engine";
-	NSArray *rows = self.model[@"rows"];
-	self.rowsView.rows = running && [rows isKindOfClass:[NSArray class]] ? rows : @[];
-	CGFloat h = panelHeight(self.model);
-	self.frame = NSMakeRect(0, 0, kWidth, h);
-	CGFloat bw = 112;
-	CGFloat qw = 96;
-	CGFloat by = h - kPad - kButton;
-	self.actionButton.frame = NSMakeRect(kPad, by, bw, kButton);
-	self.quitButton.frame = NSMakeRect(kWidth - kPad - qw, by, qw, kButton);
-	CGFloat scrollTop = kPad + kHeader + kAfterHeader + kAgg + 8;
-	self.scroll.hidden = !running;
-	self.scroll.frame = NSMakeRect(0, scrollTop, kWidth, rowsAreaHeight(self.model));
-	self.rowsView.frame = NSMakeRect(0, 0, kWidth, rowsContentHeight(self.model));
-	[self.rowsView setNeedsDisplay:YES];
-	[self setNeedsDisplay:YES];
-}
-
-- (void)startStop:(id)sender {
-	NSString *state = self.model[@"state"];
-	if ([state isEqualToString:@"running"] || [state isEqualToString:@"starting"]) {
-		ashoreOnStop();
-	} else {
-		ashoreOnStart();
-	}
-}
-
-- (void)quit:(id)sender { ashoreOnQuit(); }
+- (BOOL)dark { return isDark(self.effectiveAppearance); }
 
 - (void)viewDidChangeEffectiveAppearance {
-	self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
 	[self setNeedsDisplay:YES];
 }
 
 - (void)drawRect:(NSRect)dirty {
-	[[NSColor windowBackgroundColor] setFill];
-	NSRectFill(self.bounds);
 	NSString *state = self.model[@"state"] ?: @"stopped";
+	self.accessibilityRole = NSAccessibilityStaticTextRole;
+	self.accessibilityLabel = @"Ashore";
+	self.accessibilityValue = state;
 	[self drawHeader:state];
-	CGFloat ruleY = self.bounds.size.height - kPad - kButton - 8;
-	[[NSColor separatorColor] setStroke];
-	NSBezierPath *rule = [NSBezierPath bezierPath];
-	rule.lineWidth = 1;
-	[rule moveToPoint:NSMakePoint(kPad, ruleY)];
-	[rule lineToPoint:NSMakePoint(kWidth - kPad, ruleY)];
-	[rule stroke];
 	if (![state isEqualToString:@"running"]) {
 		return;
 	}
@@ -471,10 +408,10 @@ static CGFloat panelHeight(NSDictionary *model) {
 	NSColor *dot = NSColor.tertiaryLabelColor;
 	if ([state isEqualToString:@"running"]) {
 		word = @"Running";
-		dot = memColor([self dark]);
+		dot = NSColor.systemGreenColor;
 	} else if ([state isEqualToString:@"starting"]) {
 		word = @"Starting";
-		dot = txColor([self dark]);
+		dot = NSColor.systemOrangeColor;
 	}
 	NSRect mark = NSMakeRect(kPad, kPad + 5, 7, 7);
 	[dot setFill];
@@ -486,8 +423,6 @@ static CGFloat panelHeight(NSDictionary *model) {
 		 [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor, NSTextAlignmentRight);
 }
 
-- (BOOL)dark { return isDark(self.effectiveAppearance); }
-
 - (void)drawAggregateAtY:(CGFloat)y {
 	NSDictionary *total = self.model[@"total"];
 	if (![total isKindOfClass:[NSDictionary class]]) {
@@ -496,18 +431,18 @@ static CGFloat panelHeight(NSDictionary *model) {
 	BOOL dark = [self dark];
 	NSFont *value = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
 	NSFont *label = [NSFont systemFontOfSize:11];
-	CGFloat fill = dark ? 0.30 : 0.16;
+	CGFloat fill = dark ? 0.28 : 0.20;
 	NSArray *specs = @[
-		@{@"a": total[@"cpu"] ?: @"—", @"b": @"", @"label": @"CPU", @"h1": total[@"cpuH"] ?: @[], @"c1": cpuColor(dark)},
-		@{@"a": total[@"mem"] ?: @"—", @"b": @"", @"label": @"Memory", @"h1": total[@"memH"] ?: @[], @"c1": memColor(dark)},
+		@{@"a": total[@"cpu"] ?: @"—", @"b": @"", @"label": @"CPU", @"h1": total[@"cpuH"] ?: @[], @"c1": cpuColor()},
+		@{@"a": total[@"mem"] ?: @"—", @"b": @"", @"label": @"Memory", @"h1": total[@"memH"] ?: @[], @"c1": memColor()},
 		@{
 			@"a": arrow(@"↓ ", total[@"rx"]),
 			@"b": arrow(@"↑ ", total[@"tx"]),
 			@"label": @"Network",
 			@"h1": total[@"rxH"] ?: @[],
 			@"h2": total[@"txH"] ?: @[],
-			@"c1": rxColor(dark),
-			@"c2": txColor(dark)
+			@"c1": rxColor(),
+			@"c2": txColor()
 		},
 	];
 	CGFloat chartY = y + kValue * 2 + kLabel + 6;
@@ -523,7 +458,7 @@ static CGFloat panelHeight(NSDictionary *model) {
 		}
 		drawText(spec[@"label"], NSMakeRect(x, labelY, kCol, kLabel), label, NSColor.secondaryLabelColor, NSTextAlignmentRight);
 		NSRect track = NSMakeRect(x, chartY, kCol, kChart);
-		drawTrack(track, dark);
+		drawTrack(track);
 		NSRect chart = NSInsetRect(track, 1, 4);
 		NSArray *h1 = spec[@"h1"];
 		NSArray *h2 = spec[@"h2"];
@@ -543,6 +478,92 @@ static CGFloat panelHeight(NSDictionary *model) {
 	drawText(@"5m", NSMakeRect(kPad, axisY, 36, kAxis), axis, NSColor.tertiaryLabelColor, NSTextAlignmentLeft);
 	drawText(@"now", NSMakeRect(kWidth - kPad - 36, axisY, 36, kAxis), axis, NSColor.tertiaryLabelColor, NSTextAlignmentRight);
 }
+
+- (BOOL)isAccessibilityElement { return YES; }
+
+@end
+
+@interface AshorePanel : NSView
+@property(retain) NSDictionary *model;
+@property(retain) NSVisualEffectView *material;
+@property(retain) AshoreChromeView *chrome;
+@property(retain) NSScrollView *scroll;
+@property(retain) AshoreRowsView *rowsView;
+- (void)applyJSONString:(NSString *)json;
+- (NSImage *)barImage;
+@end
+
+@implementation AshorePanel
+
+- (BOOL)isFlipped { return YES; }
+
+- (instancetype)initWithFrame:(NSRect)frame {
+	self = [super initWithFrame:frame];
+	if (self == nil) {
+		return nil;
+	}
+	// Translucent popover material behind everything; the panel layer clips it
+	// to the rounded corners.
+	self.material = [[NSVisualEffectView alloc] initWithFrame:frame];
+	self.material.material = NSVisualEffectMaterialPopover;
+	self.material.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+	self.material.state = NSVisualEffectStateActive;
+	[self addSubview:self.material];
+
+	self.chrome = [[AshoreChromeView alloc] initWithFrame:frame];
+	[self addSubview:self.chrome];
+
+	self.rowsView = [[AshoreRowsView alloc] initWithFrame:NSZeroRect];
+	self.scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+	self.scroll.hasVerticalScroller = YES;
+	self.scroll.drawsBackground = NO;
+	self.scroll.hidden = YES;
+	self.scroll.documentView = self.rowsView;
+	[self addSubview:self.scroll];
+
+	self.wantsLayer = YES;
+	self.layer.cornerRadius = 16;
+	self.layer.masksToBounds = YES;
+	return self;
+}
+
+- (void)applyJSONString:(NSString *)json {
+	NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+	id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+	if (![obj isKindOfClass:[NSDictionary class]]) {
+		return;
+	}
+	self.model = obj;
+	NSString *state = self.model[@"state"];
+	BOOL running = [state isEqualToString:@"running"];
+	NSArray *rows = self.model[@"rows"];
+	self.rowsView.rows = running && [rows isKindOfClass:[NSArray class]] ? rows : @[];
+	CGFloat h = panelHeight(self.model);
+	self.frame = NSMakeRect(0, 0, kWidth, h);
+	self.material.frame = self.bounds;
+	self.chrome.frame = self.bounds;
+	self.chrome.model = self.model;
+	[self.chrome setNeedsDisplay:YES];
+	CGFloat scrollTop = kPad + kHeader + kAfterHeader + kAgg + 8;
+	self.scroll.hidden = !running;
+	if (running) {
+		// Rows run edge-to-edge and clip at the rounded panel bottom.
+		self.scroll.frame = NSMakeRect(0, scrollTop, kWidth, h - scrollTop);
+	}
+	self.rowsView.frame = NSMakeRect(0, 0, kWidth, rowsContentHeight(self.model));
+	[self.rowsView setNeedsDisplay:YES];
+}
+
+- (void)startStop:(id)sender {
+	NSString *state = self.model[@"state"];
+	if ([state isEqualToString:@"running"] || [state isEqualToString:@"starting"]) {
+		ashoreOnStop();
+	} else {
+		ashoreOnStart();
+	}
+}
+
+- (void)quit:(id)sender { ashoreOnQuit(); }
 
 - (NSImage *)barImage {
 	NSString *state = self.model[@"state"] ?: @"stopped";
@@ -670,6 +691,41 @@ static void applyOnMain(NSString *json) {
 
 static AshoreToggle *gToggle;
 
+// The status item opens the panel on left click and a small menu with the
+// engine actions on right click.
+static void showContextMenu(void) {
+	closePanel();
+	NSString *state = gPanel.model[@"state"] ?: @"stopped";
+	BOOL running = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
+	NSMenu *menu = [[NSMenu alloc] init];
+	NSMenuItem *engine = [[NSMenuItem alloc] initWithTitle:running ? @"Stop Engine" : @"Start Engine"
+						 action:@selector(startStop:)
+						  keyEquivalent:@""];
+	engine.target = gPanel;
+	[menu addItem:engine];
+	[menu addItem:[NSMenuItem separatorItem]];
+	NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Menu" action:@selector(quit:) keyEquivalent:@""];
+	quit.target = gPanel;
+	[menu addItem:quit];
+	gItem.button.highlighted = YES;
+	[NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:gItem.button];
+	gItem.button.highlighted = NO;
+}
+
+static void watchStatusItemRightClicks(void) {
+	[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseUp
+					      handler:^NSEvent *(NSEvent *event) {
+			if (event.window == gItem.button.window) {
+				NSRect bounds = [gItem.button convertRect:gItem.button.bounds toView:nil];
+				if (NSPointInRect(event.locationInWindow, bounds)) {
+					showContextMenu();
+					return nil;
+				}
+			}
+			return event;
+	      }];
+}
+
 void AshoreMenuInit(void) {
 	ensureApp();
 	if (gPanel == nil) {
@@ -682,6 +738,7 @@ void AshoreMenuInit(void) {
 	gToggle = [[AshoreToggle alloc] init];
 	gItem.button.target = gToggle;
 	gItem.button.action = @selector(toggle:);
+	watchStatusItemRightClicks();
 }
 
 void AshoreMenuRun(void) { [NSApp run]; }
