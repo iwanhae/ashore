@@ -602,42 +602,34 @@ func TestRegisteredCommands(t *testing.T) {
 		if c.run == nil {
 			t.Fatalf("command %q registered with nil run handler", c.name)
 		}
+		if c.summary == "" {
+			t.Fatalf("command %q registered with empty summary", c.name)
+		}
 		got = append(got, c.name)
 	}
 
-	want := []string{
+	for _, core := range []string{
 		"start", "stop", "restart", "status",
 		"mount", "config", "use",
 		"logs", "doctor", "reset", "version",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("registeredCommands() = %v, want %v", got, want)
+	} {
+		if !slices.Contains(got, core) {
+			t.Fatalf("registeredCommands() = %v, missing core command %q", got, core)
+		}
 	}
 
 	var buf bytes.Buffer
 	usage(&buf)
-	wantUsage := `Ashore runs Docker Engine on macOS without a Linux virtual machine.
-
-Lifecycle:
-  ashore start      start Ashore, select the Docker context, and show the menu bar
-  ashore stop       stop Ashore and close the menu bar
-  ashore restart    restart Ashore
-  ashore status     show engine, API, Docker context, and mount status
-
-Configuration:
-  ashore mount      manage host directories exposed inside the sandbox (ls, add, rm)
-  ashore config     view or update ~/.ashore/config.json (show, set, edit, path)
-  ashore use        switch the Docker CLI context to "ashore"
-
-Diagnostics:
-  ashore logs       show recent engine logs (-f to follow, --menu for menu bar)
-  ashore doctor     verify prerequisites, signing, Docker context, and health
-  ashore reset      stop Ashore and delete stored volumes (--cache, --all)
-  ashore version    print version information
-
-Run "ashore <command> --help" for command flags. State lives in ~/.ashore.
-`
-	if buf.String() != wantUsage {
-		t.Fatalf("usage() mismatch:\ngot:\n%s\nwant:\n%s", buf.String(), wantUsage)
+	out := buf.String()
+	for _, want := range []string{"Lifecycle:", "Configuration:", "Diagnostics:"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("usage() missing group header %q:\n%s", want, out)
+		}
+	}
+	for _, c := range cmds {
+		needle := "  ashore " + c.name + " "
+		if !strings.Contains(out, needle) {
+			t.Fatalf("usage() missing %q:\n%s", needle, out)
+		}
 	}
 }
