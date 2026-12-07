@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,7 @@ func NewClient(socket string) *Client {
 	return &Client{
 		socket: socket,
 		http: &http.Client{
-			Timeout: 2 * time.Second,
+			Timeout: statsTimeout,
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
@@ -55,21 +56,46 @@ type statsBody struct {
 	} `json:"networks"`
 }
 
+// maxParallel bounds the concurrent stats requests in one poll.
+const maxParallel = 8
+
+// statsTimeout bounds one stats request. The daemon needs about two seconds
+// to produce a one-shot sample, so the budget must stay above that.
+const statsTimeout = 4 * time.Second
+
 // Poll lists running containers and reads one stats sample for each.
+// Requests run in parallel because one sample takes about two seconds on
+// the sandbox daemon; a sequential poll would leave later rows without data.
 func (c *Client) Poll(ctx context.Context) ([]Sample, error) {
 	refs, err := c.list(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Sample, 0, len(refs))
-	for _, ref := range refs {
-		sm, err := c.stats(ctx, ref.ID, ref.Name)
-		if err != nil {
-			out = append(out, Sample{ID: ref.ID, Name: ref.Name, Missing: true})
-			continue
-		}
-		out = append(out, sm)
+	out := make([]Sample, len(refs))
+	sem := make(chan struct{}, maxParallel)
+	var wg sync.WaitGroup
+	for i, ref := range refs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				out[i] = Sample{ID: ref.ID, Name: ref.Name, Missing: true}
+				return
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, statsTimeout)
+			defer cancel()
+			sm, err := c.stats(reqCtx, ref.ID, ref.Name)
+			if err != nil {
+				out[i] = Sample{ID: ref.ID, Name: ref.Name, Missing: true}
+				return
+			}
+			out[i] = sm
+		}()
 	}
+	wg.Wait()
 	return out, nil
 }
 
