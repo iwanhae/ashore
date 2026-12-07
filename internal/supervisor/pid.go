@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"ashore/internal/config"
 )
@@ -73,12 +75,12 @@ func alive(pid int) bool {
 // enginePID returns the pid of a live engine process recorded in stateDir.
 // A stale pid file is removed.
 func enginePID(stateDir string) (int, bool) {
-	return markedPID(stateDir, config.PidFile, EngineCommand, "engine")
+	return markedPID(stateDir, config.PidFile, EngineCommand)
 }
 
 // menuPID returns the pid of a live menu bar process. A stale pid file is removed.
 func menuPID(stateDir string) (int, bool) {
-	return markedPID(stateDir, config.MenuPidFile, MenuCommand, "menu")
+	return markedPID(stateDir, config.MenuPidFile, MenuCommand)
 }
 
 // EnginePID is the live engine process, if the pid file still names one.
@@ -110,7 +112,7 @@ func removePIDIfMatch(path string, pid int) error {
 	return nil
 }
 
-func markedPID(stateDir, name string, markers ...string) (int, bool) {
+func markedPID(stateDir, name, subcmd string) (int, bool) {
 	path := filepath.Join(stateDir, name)
 	pid, err := readNamedPID(stateDir, name)
 	if err != nil {
@@ -119,16 +121,16 @@ func markedPID(stateDir, name string, markers ...string) (int, bool) {
 		}
 		return 0, false
 	}
-	if !isMarked(pid, markers...) {
+	if !isMarked(pid, subcmd) {
 		_ = removePIDIfMatch(path, pid)
 		return 0, false
 	}
 	return pid, true
 }
 
-func isEngine(pid int) bool { return isMarked(pid, EngineCommand, "engine") }
+func isEngine(pid int) bool { return isMarked(pid, EngineCommand) }
 
-func isMarked(pid int, markers ...string) bool {
+func isMarked(pid int, subcmd string) bool {
 	if !alive(pid) {
 		return false
 	}
@@ -136,14 +138,26 @@ func isMarked(pid int, markers ...string) bool {
 	if err != nil {
 		return false
 	}
-	cmd := string(out)
-	if !strings.Contains(cmd, "ashore") {
+	return matchesCommand(string(out), subcmd)
+}
+
+// matchesCommand reports whether a ps command line invokes an executable with
+// subcmd as its trailing argument token.
+func matchesCommand(cmd, subcmd string) bool {
+	if subcmd == "" {
 		return false
 	}
-	for _, m := range markers {
-		if strings.Contains(cmd, m) {
-			return true
-		}
+	cmd = strings.TrimSpace(cmd)
+	if !strings.HasSuffix(cmd, subcmd) {
+		return false
 	}
-	return false
+	prefix := cmd[:len(cmd)-len(subcmd)]
+	if prefix == "" {
+		return false
+	}
+	last, _ := utf8.DecodeLastRuneInString(prefix)
+	if !unicode.IsSpace(last) {
+		return false
+	}
+	return strings.TrimSpace(prefix) != ""
 }

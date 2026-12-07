@@ -98,3 +98,111 @@ func TestRemovePIDIfMatch(t *testing.T) {
 		t.Fatalf("invalid pid file should be left intact: %v", err)
 	}
 }
+
+func TestMatchesCommand(t *testing.T) {
+	tests := []struct {
+		name   string
+		cmd    string
+		subcmd string
+		want   bool
+	}{
+		{
+			name:   "normal engine path",
+			cmd:    "/usr/local/bin/ashore __engine\n",
+			subcmd: EngineCommand,
+			want:   true,
+		},
+		{
+			name:   "normal menu path",
+			cmd:    "/usr/local/bin/ashore __menu\n",
+			subcmd: MenuCommand,
+			want:   true,
+		},
+		{
+			name:   "binary path with spaces",
+			cmd:    "/Users/me/My Apps/ashore __engine\n",
+			subcmd: EngineCommand,
+			want:   true,
+		},
+		{
+			name:   "renamed binary",
+			cmd:    "/tmp/ashore-dev __engine",
+			subcmd: EngineCommand,
+			want:   true,
+		},
+		{
+			name:   "false positive editor path",
+			cmd:    "vim /Users/wan/git/ashore/internal/engine/engine.go\n",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "legacy engine marker rejected",
+			cmd:    "/usr/local/bin/ashore engine\n",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "legacy menu marker rejected",
+			cmd:    "/usr/local/bin/ashore menu\n",
+			subcmd: MenuCommand,
+			want:   false,
+		},
+		{
+			name:   "wrong subcommand start",
+			cmd:    "/usr/local/bin/ashore start\n",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "menu does not match engine",
+			cmd:    "/usr/local/bin/ashore __menu\n",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "bare subcommand",
+			cmd:    "__engine",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "bare subcommand with whitespace",
+			cmd:    "   __engine   \n",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "no whitespace before subcommand",
+			cmd:    "/usr/local/bin/ashore__engine",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "trailing extra arguments",
+			cmd:    "/usr/local/bin/ashore __engine --verbose",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "empty command",
+			cmd:    "",
+			subcmd: EngineCommand,
+			want:   false,
+		},
+		{
+			name:   "empty subcommand",
+			cmd:    "/usr/local/bin/ashore __engine",
+			subcmd: "",
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := matchesCommand(tc.cmd, tc.subcmd); got != tc.want {
+				t.Fatalf("matchesCommand(%q, %q) = %v, want %v", tc.cmd, tc.subcmd, got, tc.want)
+			}
+		})
+	}
+}

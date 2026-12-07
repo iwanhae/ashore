@@ -237,7 +237,7 @@ func ensureMenu(stateDir string) error {
 		return err
 	}
 	time.Sleep(400 * time.Millisecond)
-	if !alive(pid) || !isMarked(pid, MenuCommand, "menu") {
+	if !isMarked(pid, MenuCommand) {
 		if u, lockErr := lockFile(menuLockPath(stateDir)); lockErr == nil {
 			_ = removePIDIfMatch(menuPidPath(stateDir), pid)
 			u()

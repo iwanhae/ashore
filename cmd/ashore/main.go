@@ -520,8 +520,7 @@ func runConfig(ctx context.Context, stateDir string, args []string, stdin io.Rea
 		if editor == "" {
 			editor = "vi"
 		}
-		parts := strings.Fields(editor)
-		cmd := exec.Command(parts[0], append(parts[1:], config.FilePath(stateDir))...)
+		cmd := editorCommand(editor, config.FilePath(stateDir))
 		cmd.Stdin = stdin
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
@@ -535,6 +534,13 @@ func runConfig(ctx context.Context, stateDir string, args []string, stdin io.Rea
 		return maybeRestart(ctx, stateDir, false, stdout)
 	}
 	return 0, nil
+}
+
+func editorCommand(editor, filePath string) *exec.Cmd {
+	if st, err := os.Stat(editor); err == nil && !st.IsDir() {
+		return exec.Command(editor, filePath)
+	}
+	return exec.Command("sh", "-c", editor+` "$1"`, "sh", filePath)
 }
 
 func configUsage(w io.Writer) {

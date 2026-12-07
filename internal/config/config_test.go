@@ -209,3 +209,120 @@ func TestSetKeyAndSave(t *testing.T) {
 		t.Fatal("expected error for unknown key")
 	}
 }
+
+func TestSaveAtomic(t *testing.T) {
+	dir := shortDir(t)
+	cfg := Default(dir)
+	cfg.MemoryMB = 2048
+
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overwrite with updated config to exercise atomic replace.
+	cfg.MemoryMB = 4096
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := os.Stat(FilePath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o, want 600", st.Mode().Perm())
+	}
+
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.MemoryMB != 4096 {
+		t.Fatalf("MemoryMB = %d, want 4096", loaded.MemoryMB)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".config-") || strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file in stateDir: %s", e.Name())
+		}
+	}
+}
+
+func TestRejectDuplicateGuestMount(t *testing.T) {
+	t.Run("Load rejects duplicate guest paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{
+				name: "identical explicit guest",
+				raw:  `{"mounts":[{"host":"/tmp/a","guest":"/work"},{"host":"/tmp/b","guest":"/work"}]}`,
+			},
+			{
+				name: "uncleaned duplicate guest",
+				raw:  `{"mounts":[{"host":"/tmp/a","guest":"/work/"},{"host":"/tmp/b","guest":"/work"}]}`,
+			},
+			{
+				name: "implicit guest conflicts with explicit guest",
+				raw:  `{"mounts":[{"host":"/work"},{"host":"/tmp/b","guest":"/work"}]}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := shortDir(t)
+				if err := os.WriteFile(FilePath(dir), []byte(tc.raw), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_, err := Load(dir)
+				if err == nil {
+					t.Fatalf("Load succeeded for %s, want duplicate guest error", tc.name)
+				}
+				if !strings.Contains(err.Error(), "duplicate guest mount path") {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("AddMount and Save reject duplicate guest without corrupting config", func(t *testing.T) {
+		dir := shortDir(t)
+		cfg := Default(dir)
+		b1, err := ParseBind("/tmp/a:/work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !AddMount(&cfg, b1) {
+			t.Fatal("expected first AddMount to return true")
+		}
+		if err := Save(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		b2, err := ParseBind("/tmp/b:/work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !AddMount(&cfg, b2) {
+			t.Fatal("expected second AddMount with different host to return true")
+		}
+		err = Save(dir, cfg)
+		if err == nil {
+			t.Fatal("Save succeeded with duplicate guest mount path, want error")
+		}
+		if !strings.Contains(err.Error(), "duplicate guest mount path") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		// Existing config.json on disk must remain valid and unchanged.
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatalf("Load after rejected Save failed: %v", err)
+		}
+		if len(loaded.Mounts) != 1 || loaded.Mounts[0] != b1 {
+			t.Fatalf("mounts on disk = %+v, want [%+v]", loaded.Mounts, b1)
+		}
+	})
+}

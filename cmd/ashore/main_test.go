@@ -432,3 +432,113 @@ func TestMountAndConfigTrailingFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorCommand(t *testing.T) {
+	t.Run("simple editor", func(t *testing.T) {
+		cmd := editorCommand("vi", "/tmp/config.json")
+		wantArgs := []string{"sh", "-c", `vi "$1"`, "sh", "/tmp/config.json"}
+		if !slices.Equal(cmd.Args, wantArgs) {
+			t.Fatalf("cmd.Args = %q, want %q", cmd.Args, wantArgs)
+		}
+	})
+
+	t.Run("editor with flags", func(t *testing.T) {
+		cmd := editorCommand("code --wait", "/tmp/my config.json")
+		wantArgs := []string{"sh", "-c", `code --wait "$1"`, "sh", "/tmp/my config.json"}
+		if !slices.Equal(cmd.Args, wantArgs) {
+			t.Fatalf("cmd.Args = %q, want %q", cmd.Args, wantArgs)
+		}
+	})
+
+	t.Run("quoted path with spaces and flags", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "My Editors")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(dir, "my editor.sh")
+		outFile := filepath.Join(dir, "args.txt")
+		body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + outFile + "'\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		target := filepath.Join(dir, "config file.json")
+		editor := `"` + script + `" --wait`
+		cmd := editorCommand(editor, target)
+		wantArgs := []string{"sh", "-c", editor + ` "$1"`, "sh", target}
+		if !slices.Equal(cmd.Args, wantArgs) {
+			t.Fatalf("cmd.Args = %q, want %q", cmd.Args, wantArgs)
+		}
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("cmd.Run() failed: %v", err)
+		}
+		got, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOut := "--wait\n" + target + "\n"
+		if string(got) != wantOut {
+			t.Fatalf("script args = %q, want %q", string(got), wantOut)
+		}
+	})
+
+	t.Run("unquoted executable path with spaces", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Visual Studio Code.app", "bin")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(dir, "code")
+		outFile := filepath.Join(t.TempDir(), "args.txt")
+		body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + outFile + "'\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		target := filepath.Join(dir, "config.json")
+		cmd := editorCommand(script, target)
+		wantArgs := []string{script, target}
+		if !slices.Equal(cmd.Args, wantArgs) {
+			t.Fatalf("cmd.Args = %q, want %q", cmd.Args, wantArgs)
+		}
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("cmd.Run() failed: %v", err)
+		}
+		got, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != target+"\n" {
+			t.Fatalf("script args = %q, want %q", string(got), target+"\n")
+		}
+	})
+}
+
+func TestMountAddRejectsDuplicateGuest(t *testing.T) {
+	setTempStateDir(t)
+	hostDir1 := t.TempDir()
+	hostDir2 := t.TempDir()
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"mount", "add", hostDir1 + ":/work"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("first mount add returned %d: %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "add", hostDir2 + ":/work"}, strings.NewReader(""), &out, &errBuf); code != 1 {
+		t.Fatalf("duplicate guest mount add returned %d, want 1 (stdout=%q stderr=%q)", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "duplicate guest mount path") {
+		t.Fatalf("stderr = %q, want duplicate guest mount path error", errBuf.String())
+	}
+
+	// Config remains valid with only the original mount.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mount", "ls"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("mount ls returned %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), hostDir1) || strings.Contains(out.String(), hostDir2) {
+		t.Fatalf("unexpected mounts after rejected add:\n%s", out.String())
+	}
+}

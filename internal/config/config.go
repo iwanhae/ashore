@@ -137,7 +137,7 @@ func SaveIfMissing(stateDir string, cfg Config) error {
 	return Save(stateDir, cfg)
 }
 
-// Save validates and writes cfg to config.json inside stateDir.
+// Save validates and writes cfg to config.json inside stateDir atomically.
 func Save(stateDir string, cfg Config) error {
 	cfg.fillBlanks(stateDir)
 	if err := cfg.normalize(stateDir); err != nil {
@@ -151,7 +151,39 @@ func Save(stateDir string, cfg Config) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(FilePath(stateDir), data, 0o600)
+
+	tmp, err := os.CreateTemp(stateDir, ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, FilePath(stateDir)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // ParseMemoryMB parses memory limits such as "auto", "0", "4096", "4096m", or "4g".
@@ -352,6 +384,7 @@ func (c *Config) normalize(stateDir string) error {
 	if len(c.Socket) > maxSocketPath {
 		return fmt.Errorf("ashore: socket path is %d bytes; macOS allows %d", len(c.Socket), maxSocketPath)
 	}
+	seenGuests := make(map[string]struct{}, len(c.Mounts))
 	for i := range c.Mounts {
 		m := &c.Mounts[i]
 		host, err := expandHome(m.Host)
@@ -374,6 +407,10 @@ func (c *Config) normalize(stateDir string) error {
 			return fmt.Errorf("ashore: mount guest %q must be absolute", m.Guest)
 		}
 		m.Host, m.Guest = filepath.Clean(host), filepath.Clean(guest)
+		if _, dup := seenGuests[m.Guest]; dup {
+			return fmt.Errorf("ashore: duplicate guest mount path %q", m.Guest)
+		}
+		seenGuests[m.Guest] = struct{}{}
 	}
 	return nil
 }
