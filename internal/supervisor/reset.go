@@ -7,8 +7,16 @@ import (
 	"os"
 	"strings"
 
+	"ashore/internal/autostart"
 	"ashore/internal/config"
 	"ashore/internal/dockerctx"
+)
+
+var (
+	dockerctxRemove    = dockerctx.Remove
+	autostartPlistPath = autostart.DefaultPlistPath
+	autostartStatus    = autostart.Status
+	autostartDisable   = autostart.Disable
 )
 
 // ResetOptions controls what Reset removes.
@@ -28,10 +36,17 @@ func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout, stderr i
 		cfg = config.Default(stateDir)
 	}
 
+	var autostartPath string
 	var items []string
 	if opts.All {
 		items = append(items, fmt.Sprintf("State directory: %s (config, volumes, cache, logs)", stateDir))
 		items = append(items, fmt.Sprintf("Docker context:  %s", dockerctx.ContextName))
+		if p, err := autostartPlistPath(); err == nil {
+			if info, _ := autostartStatus(p, ""); info.Enabled {
+				autostartPath = p
+				items = append(items, fmt.Sprintf("LaunchAgent:     %s", p))
+			}
+		}
 	} else {
 		items = append(items, fmt.Sprintf("Docker data volume: %s (all containers, images, and volumes)", cfg.VolumeDir))
 		if opts.Cache {
@@ -62,8 +77,13 @@ func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout, stderr i
 	}
 
 	if opts.All {
-		if err := dockerctx.Remove(); err != nil {
+		if err := dockerctxRemove(); err != nil {
 			fmt.Fprintf(stderr, "warning: could not remove docker context %q: %v\n", dockerctx.ContextName, err)
+		}
+		if autostartPath != "" {
+			if err := autostartDisable(); err != nil {
+				fmt.Fprintf(stderr, "warning: could not remove LaunchAgent %s: %v\n", autostartPath, err)
+			}
 		}
 		if err := os.RemoveAll(stateDir); err != nil {
 			return fmt.Errorf("ashore: remove %s: %w", stateDir, err)
