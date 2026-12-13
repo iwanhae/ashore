@@ -1,8 +1,8 @@
 module ashore
 
-go 1.27.4
+go 1.27.5
 
-require z.gfire.dev/gvx v0.36.10002026113000
+require z.gfire.dev/gvx v0.40.10002026120704
 
 require (
 	github.com/distribution/reference v0.6.0 // indirect
