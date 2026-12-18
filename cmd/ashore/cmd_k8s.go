@@ -18,7 +18,7 @@ func init() {
 		name:    "k8s",
 		group:   groupLifecycle,
 		order:   50,
-		summary: "manage the built-in k3s Kubernetes cluster (start, stop, status, load, ...)",
+		summary: "manage the built-in k3s Kubernetes cluster (start, stop, status, load, net, ...)",
 		run:     runK8s,
 	})
 }
@@ -337,5 +337,18 @@ func k8sUsage(w io.Writer) {
   ashore k8s kubeconfig                      print the k3s kubeconfig path
   ashore k8s net <enable|disable|status>     manage *.ashore.local L4 service networking
   ashore k8s reset [-y]                      stop k3s and wipe only Kubernetes cluster state
+
+Workflow (local Docker build -> k3s -> Service test):
+  docker build -t myapp:dev .
+  ashore k8s load myapp:dev                  # streams directly from Ashore Docker into k3s
+  kubectl apply -f k8s/                      # set imagePullPolicy: IfNotPresent or Never
+  ashore k8s net enable                      # one-time sudo: *.ashore.local + ports 80/443
+  curl http://myapp.ashore.local             # default ns: <svc>.ashore.local
+  curl http://api.staging.ashore.local:8080  # other ns:   <svc>.<ns>.ashore.local:<port>
+
+Networking:
+  When "ashore k8s net enable" is active, every K8s Service gets a dedicated loopback IP
+  (127.20.0.1-254) for TCP ports 80, 443, and >=1024. LoadBalancer Services receive their
+  EXTERNAL-IP automatically and serve wildcard *.ashore.local hostnames (e.g. Gateway API).
 `)
 }

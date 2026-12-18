@@ -258,7 +258,7 @@ func usage(w io.Writer) {
 		}
 	}
 
-	fmt.Fprintln(w, "Ashore runs Docker Engine on macOS without a Linux virtual machine.")
+	fmt.Fprintln(w, "Ashore runs Docker Engine and single-node Kubernetes (k3s) on macOS without a Linux VM.")
 	var currentGroup commandGroup
 	for _, c := range cmds {
 		if c.group != currentGroup {
@@ -267,5 +267,38 @@ func usage(w io.Writer) {
 		}
 		fmt.Fprintf(w, "  ashore %-*s %s\n", width, c.name, c.summary)
 	}
-	fmt.Fprintln(w, "\nRun \"ashore <command> --help\" for command flags. State lives in ~/.ashore.")
+	fmt.Fprint(w, `
+Workflows:
+  # 1. Build a Docker image, deploy to k3s (no registry), and test the Service:
+    ashore start --k8s
+    docker build -t myapp:dev .
+    ashore k8s load myapp:dev
+    kubectl apply -f k8s/                       # use imagePullPolicy: IfNotPresent or Never
+    curl http://myapp.ashore.local              # requires: ashore k8s net enable (one-time sudo)
+
+  # 2. Access any K8s Service or Gateway API directly at L4 (HTTP, gRPC, DB, ...):
+    ashore k8s net enable                       # one-time sudo: *.ashore.local + ports 80/443
+    curl http://web.ashore.local                # default ns: <svc>.ashore.local
+    curl http://api.staging.ashore.local:8080   # other ns:   <svc>.<ns>.ashore.local:<port>
+    psql -h pg.staging.ashore.local -p 5432     # each Service gets its own 127.20.0.x IP
+
+  # 3. Bind-mount host files in Docker containers:
+    ashore mount add . --restart                # docker run -v resolves inside the sandbox otherwise
+    docker run --rm -v "$PWD:/work" alpine ls /work
+
+  # 4. Inspect health and machine-readable status (for scripts / AI agents):
+    ashore doctor
+    ashore status --json
+    ashore k8s status --json
+
+Notes:
+  - Contexts:   "ashore start" activates Docker context "ashore" (~/.ashore/docker.sock);
+                "ashore k8s start" activates kubectl context "ashore".
+  - Networking: Docker published ports bind on 127.0.0.1. K8s Services (TCP 80, 443, >=1024)
+                are reachable via *.ashore.local once "ashore k8s net enable" is run;
+                unknown *.ashore.local subdomains route to the default LoadBalancer/Gateway.
+  - State:      ~/.ashore (override with ASHORE_STATE_DIR).
+
+Run "ashore <command> --help" for command flags.
+`)
 }

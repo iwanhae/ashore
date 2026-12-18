@@ -2,7 +2,7 @@
 
 # Ashore
 
-**Docker Engine on macOS, without a Linux virtual machine.**
+**Docker Engine & single-node Kubernetes (`k3s`) on macOS, without a Linux virtual machine.**
 
 [![Release](https://img.shields.io/github/v/release/iwanhae/ashore?style=flat-square)](https://github.com/iwanhae/ashore/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/iwanhae/ashore/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/iwanhae/ashore/actions/workflows/ci.yml)
@@ -16,14 +16,15 @@
 
 ---
 
-Ashore runs `dockerd` directly inside a single [gvx](https://github.com/gfire-sigs/gvx) sandbox on macOS. It exposes the standard Docker Engine API over a host Unix socket, configures the `ashore` Docker CLI context automatically, and ships a native macOS menu bar monitor — all in one Go binary.
+Ashore runs `dockerd` and an optional single-node `k3s` Kubernetes cluster inside [gvx](https://github.com/gfire-sigs/gvx) sandboxes on macOS. It exposes the standard Docker Engine API over a host Unix socket, configures the `ashore` Docker and `kubectl` contexts automatically, routes Kubernetes Services directly at L4 via `*.ashore.local`, and ships a native macOS menu bar monitor — all in one Go binary.
 
 ## Highlights
 
 - **No Linux VM overhead** — Boots `docker:dind` (and optionally `rancher/k3s` for Kubernetes) inside `gvx` sandboxes; images, containers, and cluster state persist across restarts in ext4 volumes.
-- **Built-in single-node Kubernetes (`k3s`)** — Opt-in `ashore k8s start` boots an unmodified `rancher/k3s` node, merges and activates the `ashore` `kubectl` context automatically, and streams local Docker images into `k3s` with `ashore k8s load <image>`.
+- **Built-in single-node Kubernetes (`k3s`) + L4 `*.ashore.local` networking** — `ashore k8s start` boots an unmodified `rancher/k3s` node, activates the `ashore` `kubectl` context, streams local Docker images directly into `k3s` (`ashore k8s load <image>`), and with one-time `ashore k8s net enable` gives every Service its own local IP (`127.20.0.1-254`) reachable via `<svc>.ashore.local` / `<svc>.<ns>.ashore.local` on ports `80`, `443`, and `1024+` (HTTP, gRPC, Postgres, Redis, Gateway API).
+- **Local dev & AI coding agent friendly** — Build an image in Docker, load it into `k3s` with no registry push, deploy manifests, and immediately curl or connect to the exposed Service in one tight local loop. `ashore --help` documents complete workflows and `ashore status --json` / `ashore k8s status --json` / `ashore doctor` provide machine-readable readiness checks.
 - **Drop-in Docker CLI integration** — Automatically creates and activates the `ashore` Docker context (`unix://~/.ashore/docker.sock`) so `docker` and `docker compose` work out of the box.
-- **Native macOS menu bar** — Live CPU, memory, and network sparklines per container, clickable forwarded port badges, right-click container actions, Docker context switching, and in-panel error diagnostics.
+- **Native macOS menu bar** — Unified **Docker** and **K8s** tabs with live CPU/memory/network sparklines, clickable `*.ashore.local` Service rows and forwarded port badges, Pod & container right-click actions (`Logs`, `Shell`, `Delete`/`Restart`), and in-panel error diagnostics.
 - **macOS daily-driver ready** — Login autostart via LaunchAgent (`ashore autostart`), sleep/wake handling, automatic log rotation, shell completions (`zsh`/`bash`/`fish`), and verified self-upgrades (`ashore upgrade`).
 - **Self-contained & transparent** — Single binary with one non-stdlib dependency (`z.gfire.dev/gvx`). All state, sockets, logs, and volumes live cleanly inside `~/.ashore`.
 
@@ -100,12 +101,40 @@ ashore upgrade --restart
 
 | Interaction | Actions |
 | :--- | :--- |
-| **Left-click status icon** | Opens the live panel with total & per-container CPU, memory, Rx/Tx sparklines, container status, and an inline error banner if startup or the engine fails. |
-| **Click a port badge** | Opens `http://127.0.0.1:<port>` in your default browser; **Option-click** copies the URL; `+N` reveals overflow ports. |
-| **Right-click a container row** | **Copy Name**, **Copy Container ID**, **Open Logs in Terminal**, **Open Shell in Terminal**, **Restart Container**, **Stop Container**. |
-| **Right-click status icon** | **Start / Stop / Restart Engine**, Docker context status & one-click switch to `ashore`, **Start / Stop / Restart Kubernetes** & `kubectl` context switch, **Open Engine / Kubernetes Log**, **Open Config**, **Reveal State Folder**, **Copy DOCKER_HOST / KUBECONFIG**, **Quit Ashore**. |
+| **Left-click status icon** | Opens the live panel with a **Docker / K8s** tab switcher, aggregate & per-container/pod sparklines, and inline error banners. |
+| **Docker tab** | Click a port badge to open `http://127.0.0.1:<port>` (**Option-click** copies URL); right-click a container for **Logs**, **Shell**, **Restart**, **Stop**, **Copy Name / ID**. |
+| **K8s tab** | Shows exposed **Services** (`*.ashore.local` — click to open in browser, right-click to copy address/URL), workload **Pods** with CPU/Memory sparklines, and a collapsible `kube-system` section. Right-click a pod for **Logs**, **Shell**, **Delete Pod**, **Copy Pod Name**. |
+| **Right-click status icon** | **Start / Stop / Restart** Docker or Kubernetes, switch Docker / `kubectl` context to `ashore`, open logs or config, copy `DOCKER_HOST` / `KUBECONFIG`, or **Quit Ashore**. |
 
 ## Daily Workflows
+
+### Local Docker -> Kubernetes -> Service Test Loop (Dev & AI Agents)
+
+Ashore is designed so both developers and AI coding agents can run a full build-deploy-verify loop locally with zero external registries or port-forwarding boilerplate:
+
+```sh
+# 1. Start Docker and Kubernetes (k3s) together
+ashore start --k8s
+
+# 2. Enable *.ashore.local L4 service routing once (prompts for sudo once)
+ashore k8s net enable
+
+# 3. Build locally in Docker and stream directly into k3s (no registry push)
+docker build -t myapp:dev .
+ashore k8s load myapp:dev
+
+# 4. Deploy to k3s (use imagePullPolicy: IfNotPresent or Never for local tags)
+kubectl apply -f k8s/
+kubectl rollout status deploy/myapp
+
+# 5. Hit the exposed Kubernetes Service directly over *.ashore.local
+curl -fsS http://myapp.ashore.local/healthz          # default namespace, port 80
+curl -fsS http://api.staging.ashore.local:8080/ping  # any namespace & TCP port (>=1024)
+psql -h pg.staging.ashore.local -p 5432              # raw TCP works too (Postgres, Redis, gRPC)
+```
+
+> [!TIP]
+> **Using Ashore with AI coding agents:** Point your agent at `ashore --help` (and `ashore k8s --help`). It documents every workflow, domain rule, and caveat (`ashore mount` for `-v`, `imagePullPolicy` for local images), and `ashore doctor` / `ashore status --json` / `ashore k8s status --json` give structured readiness checks.
 
 ### Built-in Kubernetes (`k3s`)
 
@@ -114,20 +143,7 @@ Ashore includes an optional single-node `rancher/k3s` cluster that runs in its o
 ```sh
 # Start k3s and automatically configure the "ashore" kubectl context
 ashore k8s start
-
-# Verify the cluster
 kubectl get nodes
-
-# Load a locally built Docker image directly into k3s (no registry push needed)
-docker build -t myapp:dev .
-ashore k8s load myapp:dev
-
-# Optional L4 service networking (*.ashore.local + ports 80/443, one-time admin password):
-#   - Dedicated local IP per Service (127.20.0.1-254) — zero port conflicts for any TCP protocol
-#   - Standard ports 80/443 work without typing a port number; LoadBalancer Services get EXTERNAL-IP automatically
-ashore k8s net enable
-curl http://web.default.ashore.local
-psql -h pg.staging.ashore.local -p 5432
 
 # Auto-start Kubernetes whenever `ashore start` runs (optional)
 ashore config set k8s true
@@ -217,9 +233,10 @@ All runtime files live under `~/.ashore` (overridable via `ASHORE_STATE_DIR`):
 | :--- | :--- |
 | `docker.sock` | Forwarded Docker Engine Unix socket |
 | `config.json` | Engine, menu bar, and host mount settings |
-| `engine.pid`, `engine.log` | Detached engine PID and rotated log (`.1` backup at 10 MiB) |
+| `engine.pid`, `engine.log` | Detached Docker engine PID and rotated log (`.1` backup at 10 MiB) |
+| `k8s.pid`, `k8s.log`, `k3s.yaml` | Detached `k3s` PID, rotated log, and cluster kubeconfig |
 | `menu.pid`, `menu.log` | Detached menu bar PID and rotated log |
-| `volumes/` | Persistent ext4 image for `/var/lib/docker` |
+| `volumes/` | Persistent ext4 images for `/var/lib/docker` and `/var/lib/rancher` |
 | `cache/` | Cached OCI layers for the engine image |
 
 ## CLI Reference
@@ -234,7 +251,7 @@ Run `ashore <command> --help` for full flag details. Flags may appear before or 
 | `ashore stop [--force] [--keep-menu]` | Stop the engine, Kubernetes (if running), and close the menu bar. |
 | `ashore restart [--no-menu] [--no-context] [--k8s] [-v]` | Restart the engine cleanly. |
 | `ashore status [--json]` | Show engine, Docker API, active context, mount, and Kubernetes status. |
-| `ashore k8s <start\|stop\|restart\|status\|logs\|load\|use\|kubeconfig\|reset>` | Manage the built-in single-node `k3s` Kubernetes cluster. |
+| `ashore k8s <start\|stop\|restart\|status\|logs\|load\|use\|kubeconfig\|net\|reset>` | Manage the built-in single-node `k3s` Kubernetes cluster and `*.ashore.local` L4 networking. |
 
 ### Configuration
 

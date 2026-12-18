@@ -66,6 +66,11 @@ func TestVersionAndRootHelp(t *testing.T) {
 	if strings.Contains(out.String(), "__engine") || strings.Contains(out.String(), "__menu") {
 		t.Fatalf("internal commands leaked into help:\n%s", out.String())
 	}
+	for _, want := range []string{"Workflows:", "ashore k8s load", "ashore k8s net enable", "ashore.local", "ashore mount add", "ashore status --json"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("root --help missing %q:\n%s", want, out.String())
+		}
+	}
 }
 
 func TestMountAndConfigFlow(t *testing.T) {
