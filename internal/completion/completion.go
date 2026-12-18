@@ -199,6 +199,7 @@ _ashore_k8s() {
         'load:load Docker image(s) from Ashore into k3s'
         'use:switch the active kubectl context to "ashore"'
         'kubeconfig:print the k3s kubeconfig path'
+        'net:manage *.ashore.local L4 service networking'
         'reset:stop k3s and wipe only Kubernetes cluster state'
     )
 
@@ -247,6 +248,14 @@ _ashore_k8s() {
                 use|kubeconfig)
                     _arguments \
                         '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                net)
+                    local -a net_cmds=(
+                        'enable:enable *.ashore.local L4 service routing and ports 80/443'
+                        'disable:remove *.ashore.local system network configuration'
+                        'status:show whether *.ashore.local L4 networking is enabled'
+                    )
+                    _describe -t subcommands 'net subcommand' net_cmds
                     ;;
                 reset)
                     _arguments \
@@ -486,7 +495,7 @@ func generateBash(cmds []CommandSpec) string {
                 if [[ "$cur" == -* ]]; then
                     COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
                 else
-                    COMPREPLY=( $(compgen -W "start stop restart status logs load use kubeconfig reset" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "start stop restart status logs load use kubeconfig net reset" -- "$cur") )
                 fi
                 return 0
             fi
@@ -509,6 +518,9 @@ func generateBash(cmds []CommandSpec) string {
                     ;;
                 load|use|kubeconfig)
                     COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+                    ;;
+                net)
+                    COMPREPLY=( $(compgen -W "enable disable status -h --help" -- "$cur") )
                     ;;
                 reset)
                     COMPREPLY=( $(compgen -W "-y --yes -h --help" -- "$cur") )
@@ -721,6 +733,7 @@ complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'logs' -d 'show Kuberne
 complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'load' -d 'load Docker image(s) from Ashore into k3s'
 complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'use' -d 'switch the active kubectl context to "ashore"'
 complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'kubeconfig' -d 'print the k3s kubeconfig path'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'net' -d 'manage *.ashore.local L4 service networking'
 complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'reset' -d 'stop k3s and wipe only Kubernetes cluster state'
 for __ashore_sub in start restart
     complete -c ashore -n "__ashore_using_subcommand k8s $__ashore_sub" -l no-kubeconfig -d 'do not merge or switch the kubectl context'

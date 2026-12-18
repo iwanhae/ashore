@@ -122,6 +122,13 @@ kubectl get nodes
 docker build -t myapp:dev .
 ashore k8s load myapp:dev
 
+# Optional L4 service networking (*.ashore.local + ports 80/443, one-time admin password):
+#   - Dedicated local IP per Service (127.20.0.1-254) — zero port conflicts for any TCP protocol
+#   - Standard ports 80/443 work without typing a port number; LoadBalancer Services get EXTERNAL-IP automatically
+ashore k8s net enable
+curl http://web.default.ashore.local
+psql -h pg.staging.ashore.local -p 5432
+
 # Auto-start Kubernetes whenever `ashore start` runs (optional)
 ashore config set k8s true
 

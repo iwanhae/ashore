@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"ashore/internal/config"
+	"ashore/internal/k8s"
 	"ashore/internal/kubectx"
 	"ashore/internal/supervisor"
 )
@@ -49,6 +50,8 @@ func runK8s(ctx context.Context, stateDir string, args []string, stdin io.Reader
 		return runK8sUse(stateDir, subArgs, stdout, stderr)
 	case "kubeconfig":
 		return runK8sKubeconfig(stateDir, subArgs, stdout, stderr)
+	case "net":
+		return runK8sNet(subArgs, stdin, stdout, stderr)
 	case "reset":
 		return runK8sReset(stateDir, subArgs, stdin, stdout, stderr)
 	default:
@@ -243,6 +246,85 @@ func runK8sReset(stateDir string, args []string, stdin io.Reader, stdout, stderr
 	return 0, nil
 }
 
+func runK8sNet(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	if len(args) == 0 {
+		k8sNetUsage(stderr)
+		return 2, nil
+	}
+	sub := args[0]
+	subArgs := args[1:]
+	switch sub {
+	case "-h", "--help", "help":
+		k8sNetUsage(stdout)
+		return 0, nil
+	case "enable":
+		var privileged bool
+		fs := flag.NewFlagSet("k8s net enable", flag.ContinueOnError)
+		fs.BoolVar(&privileged, "privileged", false, "internal flag when re-executed via sudo")
+		fs.Usage = func() {
+			fmt.Fprintln(stderr, "Usage: ashore k8s net enable")
+			fmt.Fprintln(stderr)
+			fmt.Fprint(stderr, k8s.NetEnableExplanation())
+		}
+		if code, ok := parseFlags(fs, subArgs, 0, stderr); !ok {
+			return code, nil
+		}
+		if err := k8s.EnableNet(stdin, stdout, stderr, privileged); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	case "disable":
+		var privileged bool
+		fs := flag.NewFlagSet("k8s net disable", flag.ContinueOnError)
+		fs.BoolVar(&privileged, "privileged", false, "internal flag when re-executed via sudo")
+		fs.Usage = func() {
+			fmt.Fprintln(stderr, "Usage: ashore k8s net disable")
+			fmt.Fprintln(stderr, "Remove *.ashore.local macOS resolver, loopback aliases, and port 80/443 redirect.")
+		}
+		if code, ok := parseFlags(fs, subArgs, 0, stderr); !ok {
+			return code, nil
+		}
+		if err := k8s.DisableNet(stdin, stdout, stderr, privileged); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	case "status":
+		fs := flag.NewFlagSet("k8s net status", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprintln(stderr, "Usage: ashore k8s net status")
+			fmt.Fprintln(stderr, "Show whether *.ashore.local L4 networking is enabled.")
+		}
+		if code, ok := parseFlags(fs, subArgs, 0, stderr); !ok {
+			return code, nil
+		}
+		st := k8s.InspectNet()
+		if st.Enabled {
+			fmt.Fprintln(stdout, "K8s local network: enabled (*.ashore.local -> 127.20.0.1-254, ports 80/443)")
+			return 0, nil
+		}
+		if st.ResolverOK || st.LoopbackOK || st.PFOK {
+			fmt.Fprintf(stdout, "K8s local network: incomplete (resolver=%v, loopback=%v, pf=%v)\n", st.ResolverOK, st.LoopbackOK, st.PFOK)
+			fmt.Fprintln(stdout, "Run `ashore k8s net enable` to repair or `ashore k8s net disable` to clean up.")
+			return 1, nil
+		}
+		fmt.Fprintln(stdout, "K8s local network: disabled")
+		fmt.Fprintln(stdout, "Run `ashore k8s net enable` to enable *.ashore.local L4 service routing and ports 80/443.")
+		return 0, nil
+	default:
+		fmt.Fprintf(stderr, "ashore k8s net: unknown subcommand %q\n\n", sub)
+		k8sNetUsage(stderr)
+		return 2, nil
+	}
+}
+
+func k8sNetUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  ashore k8s net enable    enable *.ashore.local L4 service routing and ports 80/443 (one-time sudo)
+  ashore k8s net disable   remove *.ashore.local system network configuration
+  ashore k8s net status    show whether *.ashore.local L4 networking is enabled
+`)
+}
+
 func k8sUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   ashore k8s start [--no-kubeconfig] [-v]    start k3s and configure the "ashore" kubectl context
@@ -253,6 +335,7 @@ func k8sUsage(w io.Writer) {
   ashore k8s load <image> [<image>...]       load Docker image(s) from Ashore into k3s
   ashore k8s use                             switch the active kubectl context to "ashore"
   ashore k8s kubeconfig                      print the k3s kubeconfig path
+  ashore k8s net <enable|disable|status>     manage *.ashore.local L4 service networking
   ashore k8s reset [-y]                      stop k3s and wipe only Kubernetes cluster state
 `)
 }

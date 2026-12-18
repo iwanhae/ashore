@@ -9,6 +9,7 @@ import (
 
 	"ashore/internal/autostart"
 	"ashore/internal/config"
+	"ashore/internal/k8s"
 )
 
 func TestCheckConfig(t *testing.T) {
@@ -67,6 +68,29 @@ func TestCheckEngineStopped(t *testing.T) {
 	}
 	if res.Fix != "run `ashore start`" {
 		t.Fatalf("Fix = %q, want %q", res.Fix, "run `ashore start`")
+	}
+}
+
+func TestCheckK8sNet(t *testing.T) {
+	orig := k8sNetInspect
+	t.Cleanup(func() { k8sNetInspect = orig })
+
+	k8sNetInspect = func() k8s.NetStatus { return k8s.NetStatus{} }
+	res := checkK8sNet()
+	if res.Status != "fail" || !strings.Contains(res.Fix, "ashore k8s net enable") {
+		t.Fatalf("disabled: got %+v", res)
+	}
+
+	k8sNetInspect = func() k8s.NetStatus { return k8s.NetStatus{ResolverOK: true} }
+	res = checkK8sNet()
+	if res.Status != "fail" || !strings.Contains(res.Detail, "incomplete") {
+		t.Fatalf("incomplete: got %+v", res)
+	}
+
+	k8sNetInspect = func() k8s.NetStatus { return k8s.NetStatus{Enabled: true, ResolverOK: true, LoopbackOK: true, PFOK: true} }
+	res = checkK8sNet()
+	if res.Status != "ok" {
+		t.Fatalf("enabled: got %+v", res)
 	}
 }
 

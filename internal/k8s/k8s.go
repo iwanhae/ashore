@@ -64,6 +64,16 @@ func Run(ctx context.Context, stateDir string, cfg config.Config) error {
 		}
 	}()
 
+	proxyDone := make(chan struct{})
+	go func() {
+		defer close(proxyDone)
+		port := cfg.K8s.Port
+		if port <= 0 {
+			port = config.DefaultK8sPort
+		}
+		runServiceProxy(ctrlCtx, sb.Stack(), config.K8sKubeconfigPath(stateDir), port)
+	}()
+
 	code, runErr := sb.Run(ctx)
 
 	ctrlCancel()
@@ -71,6 +81,7 @@ func Run(ctx context.Context, stateDir string, cfg config.Config) error {
 	_ = sb.ShutdownControl(drainCtx)
 	drainCancel()
 	<-ctrlDone
+	<-proxyDone
 
 	if errors.Is(runErr, context.Canceled) {
 		return nil

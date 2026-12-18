@@ -13,8 +13,11 @@ import (
 	"ashore/internal/config"
 	"ashore/internal/dockerctx"
 	"ashore/internal/dockersock"
+	"ashore/internal/k8s"
 	"ashore/internal/kubectx"
 )
+
+var k8sNetInspect = k8s.InspectNet
 
 // CheckResult is one diagnostic item emitted by Doctor.
 type CheckResult struct {
@@ -36,6 +39,7 @@ func Doctor(stateDir string, w io.Writer) bool {
 	checks = append(checks, checkDocker(cfg, cfgErr == nil)...)
 	checks = append(checks, checkEngine(stateDir, cfg, cfgErr == nil))
 	checks = append(checks, checkK8s(stateDir, cfg, cfgErr == nil)...)
+	checks = append(checks, checkK8sNet())
 	if c, ok := checkAutostart(); ok {
 		checks = append(checks, c)
 	}
@@ -306,6 +310,38 @@ func checkK8s(stateDir string, cfg config.Config, hasCfg bool) []CheckResult {
 		})
 	}
 	return res
+}
+
+func checkK8sNet() CheckResult {
+	if runtime.GOOS != "darwin" {
+		return CheckResult{
+			Name:   "k8s network",
+			Status: "warn",
+			Detail: "skipped on non-macOS",
+		}
+	}
+	st := k8sNetInspect()
+	if st.Enabled {
+		return CheckResult{
+			Name:   "k8s network",
+			Status: "ok",
+			Detail: "enabled (*.ashore.local -> 127.20.0.1-254)",
+		}
+	}
+	if st.ResolverOK || st.LoopbackOK || st.PFOK {
+		return CheckResult{
+			Name:   "k8s network",
+			Status: "fail",
+			Detail: "incomplete (*.ashore.local setup is partially configured)",
+			Fix:    "run `ashore k8s net enable` to repair, or `ashore k8s net disable` to clean up",
+		}
+	}
+	return CheckResult{
+		Name:   "k8s network",
+		Status: "fail",
+		Detail: "disabled (*.ashore.local direct service access is off)",
+		Fix:    "run `ashore k8s net enable` (asks for your macOS admin password once to set up *.ashore.local; Ashore itself never runs as root)",
+	}
 }
 
 func checkAutostart() (CheckResult, bool) {
