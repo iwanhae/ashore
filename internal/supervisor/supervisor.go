@@ -30,6 +30,7 @@ const (
 type StartOptions struct {
 	NoMenu    bool
 	NoContext bool
+	WithK8s   bool
 	Verbose   bool
 	Stdout    io.Writer
 	Stderr    io.Writer
@@ -62,6 +63,7 @@ type LogOptions struct {
 	Follow bool
 	All    bool
 	Menu   bool
+	K8s    bool
 	Tail   int
 }
 
@@ -115,6 +117,17 @@ func Start(ctx context.Context, stateDir string, opts StartOptions) error {
 	if ctxInfo.DockerHostEnv != "" && ctxInfo.DockerHostEnv != config.DockerHost(cfg.Socket) {
 		fmt.Fprintf(stderr, "warning: DOCKER_HOST=%s is set in your shell and overrides the %q context\n", ctxInfo.DockerHostEnv, dockerctx.ContextName)
 		fmt.Fprintf(stderr, "         run `unset DOCKER_HOST` to use Ashore\n")
+	}
+
+	if cfg.K8s.Enabled || opts.WithK8s {
+		if err := StartK8s(ctx, stateDir, K8sStartOptions{
+			NoKubeconfig: opts.NoContext,
+			Verbose:      opts.Verbose,
+			Stdout:       stdout,
+			Stderr:       stderr,
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -330,15 +343,19 @@ func Stop(stateDir string, opts StopOptions) error {
 			return err
 		}
 	}
+	k8sWasRunning, k8sKilled, err := StopK8sEngine(stateDir, opts.Force)
+	if err != nil {
+		return err
+	}
 	engWasRunning, killed, err := StopEngine(stateDir, opts.Force)
 	if err != nil {
 		return err
 	}
-	if !engWasRunning && !menuWasRunning {
+	if !engWasRunning && !menuWasRunning && !k8sWasRunning {
 		fmt.Fprintln(stdout, "Ashore is not running")
 		return nil
 	}
-	if killed {
+	if killed || k8sKilled {
 		fmt.Fprintln(stdout, "Ashore stopped (killed)")
 		return nil
 	}
@@ -412,11 +429,13 @@ func stopPID(pid int, path string, timeout time.Duration, force bool) (killed bo
 	return true, nil
 }
 
-// Logs prints the engine or menu log.
+// Logs prints the engine, Kubernetes, or menu log.
 func Logs(ctx context.Context, stateDir string, opts LogOptions, w io.Writer) error {
 	name := config.LogFile
 	if opts.Menu {
 		name = config.MenuLogFile
+	} else if opts.K8s {
+		name = config.K8sLogFile
 	}
 	path := filepath.Join(stateDir, name)
 	n := opts.Tail

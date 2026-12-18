@@ -34,6 +34,7 @@ type menuApp struct {
 	errors    *errorTracker
 	power     *powerState
 	context   *contextTracker
+	k8s       *k8sTracker
 	wake      chan struct{}
 }
 
@@ -43,6 +44,7 @@ func newMenuApp() *menuApp {
 		wake:   make(chan struct{}, 1),
 	}
 	a.context = newContextTracker(publishContext)
+	a.k8s = newK8sTracker(publishK8s)
 	a.lifecycle = newLifecycleController(a.poke, a.errors, a.context)
 	a.power = &powerState{
 		poke: a.poke,
@@ -98,6 +100,7 @@ func Run(ctx context.Context, stateDir string) error {
 	go func() {
 		<-ctx.Done()
 		app.lifecycle.Cancel()
+		app.k8s.Cancel()
 		_ = supervisor.RemovePIDIfMatch(pidPath, os.Getpid())
 		C.AshoreMenuStop()
 	}()
@@ -119,6 +122,7 @@ func sampleLoop(ctx context.Context, stateDir string) {
 				st.ResetBaseline()
 			}
 			app.context.RefreshAsync(stateDir)
+			app.k8s.RefreshAsync(stateDir)
 			model := takeSample(stateDir, &st, &client, &socket, &last)
 			publish(app.errors.Observe(model))
 		}
@@ -180,4 +184,10 @@ func publishContext(payload string) {
 	cstr := C.CString(payload)
 	defer C.free(unsafe.Pointer(cstr))
 	C.AshoreMenuApplyContext(cstr)
+}
+
+func publishK8s(payload string) {
+	cstr := C.CString(payload)
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuApplyK8s(cstr)
 }

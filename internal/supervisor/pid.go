@@ -19,9 +19,12 @@ const (
 	EngineCommand = "__engine"
 	// MenuCommand is the internal subcommand used to run the detached menu bar.
 	MenuCommand = "__menu"
+	// K8sCommand is the internal subcommand used to run the detached k3s cluster.
+	K8sCommand = "__k8s"
 
 	engineLockFile = "engine.lock"
 	menuLockFile   = "menu.lock"
+	k8sLockFile    = "k8s.lock"
 )
 
 func pidPath(stateDir string) string {
@@ -32,12 +35,20 @@ func menuPidPath(stateDir string) string {
 	return filepath.Join(stateDir, config.MenuPidFile)
 }
 
+func k8sPidPath(stateDir string) string {
+	return filepath.Join(stateDir, config.K8sPidFile)
+}
+
 func engineLockPath(stateDir string) string {
 	return filepath.Join(stateDir, engineLockFile)
 }
 
 func menuLockPath(stateDir string) string {
 	return filepath.Join(stateDir, menuLockFile)
+}
+
+func k8sLockPath(stateDir string) string {
+	return filepath.Join(stateDir, k8sLockFile)
 }
 
 func writePID(stateDir string, pid int) error {
@@ -83,11 +94,19 @@ func menuPID(stateDir string) (int, bool) {
 	return markedPID(stateDir, config.MenuPidFile, MenuCommand)
 }
 
+// k8sPID returns the pid of a live Kubernetes engine process. A stale pid file is removed.
+func k8sPID(stateDir string) (int, bool) {
+	return markedPID(stateDir, config.K8sPidFile, K8sCommand)
+}
+
 // EnginePID is the live engine process, if the pid file still names one.
 func EnginePID(stateDir string) (int, bool) { return enginePID(stateDir) }
 
 // MenuPID is the live menu process, if the pid file still names one.
 func MenuPID(stateDir string) (int, bool) { return menuPID(stateDir) }
+
+// K8sPID is the live Kubernetes engine process, if the pid file still names one.
+func K8sPID(stateDir string) (int, bool) { return k8sPID(stateDir) }
 
 // RemovePIDIfMatch removes path only if it still records pid.
 func RemovePIDIfMatch(path string, pid int) error {

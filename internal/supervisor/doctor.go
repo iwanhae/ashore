@@ -13,6 +13,7 @@ import (
 	"ashore/internal/config"
 	"ashore/internal/dockerctx"
 	"ashore/internal/dockersock"
+	"ashore/internal/kubectx"
 )
 
 // CheckResult is one diagnostic item emitted by Doctor.
@@ -34,6 +35,7 @@ func Doctor(stateDir string, w io.Writer) bool {
 	cfg, cfgErr := config.Load(stateDir)
 	checks = append(checks, checkDocker(cfg, cfgErr == nil)...)
 	checks = append(checks, checkEngine(stateDir, cfg, cfgErr == nil))
+	checks = append(checks, checkK8s(stateDir, cfg, cfgErr == nil)...)
 	if c, ok := checkAutostart(); ok {
 		checks = append(checks, c)
 	}
@@ -215,6 +217,95 @@ func checkEngine(stateDir string, cfg config.Config, hasCfg bool) CheckResult {
 		Detail: fmt.Sprintf("running (pid %d), API not ready", pid),
 		Fix:    "inspect logs with `ashore logs`",
 	}
+}
+
+func checkK8s(stateDir string, cfg config.Config, hasCfg bool) []CheckResult {
+	pid, running := k8sPID(stateDir)
+	kinfo := kubectx.Inspect()
+	if !running && (!hasCfg || !cfg.K8s.Enabled) && !kinfo.AshoreExists {
+		return []CheckResult{{
+			Name:   "kubernetes",
+			Status: "ok",
+			Detail: "disabled (run `ashore k8s start` to start)",
+		}}
+	}
+
+	var res []CheckResult
+	if !kinfo.KubectlAvailable {
+		res = append(res, CheckResult{
+			Name:   "kubectl CLI",
+			Status: "warn",
+			Detail: "kubectl not found on PATH",
+			Fix:    "install kubectl (e.g. `brew install kubectl`)",
+		})
+	} else {
+		res = append(res, CheckResult{
+			Name:   "kubectl CLI",
+			Status: "ok",
+			Detail: kinfo.KubectlPath,
+		})
+		server := ""
+		if hasCfg {
+			server = config.K8sAPIServerURL(cfg.K8s.Port)
+		}
+		switch {
+		case kubeconfigEnvOverrides(kinfo.KubeconfigEnv, config.K8sKubeconfigPath(stateDir)):
+			res = append(res, CheckResult{
+				Name:   "kube context",
+				Status: "warn",
+				Detail: fmt.Sprintf("KUBECONFIG=%s may override %q context", kinfo.KubeconfigEnv, kubectx.ContextName),
+				Fix:    "run `unset KUBECONFIG` or `export KUBECONFIG=" + config.K8sKubeconfigPath(stateDir) + "`",
+			})
+		case kinfo.ActiveIsAshore(server):
+			res = append(res, CheckResult{
+				Name:   "kube context",
+				Status: "ok",
+				Detail: fmt.Sprintf("%s (%s)", kubectx.ContextName, kinfo.AshoreServer),
+			})
+		default:
+			res = append(res, CheckResult{
+				Name:   "kube context",
+				Status: "warn",
+				Detail: fmt.Sprintf("active context is %q (not %q)", kinfo.ActiveContext, kubectx.ContextName),
+				Fix:    "run `ashore k8s use`",
+			})
+		}
+	}
+
+	if !running {
+		if hasCfg && k8sPortInUse(cfg.K8s.Port) {
+			res = append(res, CheckResult{
+				Name:   "kubernetes",
+				Status: "warn",
+				Detail: fmt.Sprintf("stopped, and port %d is already in use on 127.0.0.1", cfg.K8s.Port),
+				Fix:    "change port with `ashore config set k8s.port <port>`",
+			})
+		} else {
+			res = append(res, CheckResult{
+				Name:   "kubernetes",
+				Status: "warn",
+				Detail: "stopped",
+				Fix:    "run `ashore k8s start`",
+			})
+		}
+		return res
+	}
+
+	if hasCfg && k8sReadyCheck(config.K8sKubeconfigPath(stateDir), cfg.K8s.Port) {
+		res = append(res, CheckResult{
+			Name:   "kubernetes",
+			Status: "ok",
+			Detail: fmt.Sprintf("running (pid %d), API ready (%s)", pid, config.K8sAPIServerURL(cfg.K8s.Port)),
+		})
+	} else {
+		res = append(res, CheckResult{
+			Name:   "kubernetes",
+			Status: "warn",
+			Detail: fmt.Sprintf("running (pid %d), API not ready", pid),
+			Fix:    "inspect logs with `ashore logs --k8s`",
+		})
+	}
+	return res
 }
 
 func checkAutostart() (CheckResult, bool) {

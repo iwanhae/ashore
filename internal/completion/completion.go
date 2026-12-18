@@ -38,6 +38,12 @@ var ConfigKeys = []ConfigKey{
 	{Name: "socket", Summary: "host Unix socket path"},
 	{Name: "volume-dir", Summary: "directory storing ext4 volumes"},
 	{Name: "cache-dir", Summary: "directory storing cached OCI layers"},
+	{Name: "k8s", Summary: "start Kubernetes automatically with ashore start"},
+	{Name: "k8s.image", Summary: "k3s guest OCI image"},
+	{Name: "k8s.volume", Summary: "ext4 volume name for /var/lib/rancher"},
+	{Name: "k8s.port", Summary: "Kubernetes API server loopback port (default 6443)"},
+	{Name: "k8s.memory", Summary: "Kubernetes memory limit (e.g. auto, 2048, 4g)"},
+	{Name: "k8s.auto-publish", Summary: "automatically publish k3s TCP ports on 127.0.0.1"},
 }
 
 // CommandSpec describes a public top-level ashore command.
@@ -130,6 +136,7 @@ func generateZsh(cmds []CommandSpec) string {
                     _arguments \
                         '--no-menu[do not launch the menu bar status item]' \
                         '--no-context[do not create or switch the Docker CLI context]' \
+                        '--k8s[also start Kubernetes (k3s)]' \
                         '(-v --verbose)'{-v,--verbose}'[stream engine startup logs]' \
                         '(-h --help)'{-h,--help}'[show help]'
                     ;;
@@ -143,6 +150,9 @@ func generateZsh(cmds []CommandSpec) string {
                     _arguments \
                         '--json[print status as JSON]' \
                         '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                k8s)
+                    _ashore_k8s
                     ;;
                 mount)
                     _ashore_mount
@@ -163,12 +173,83 @@ func generateZsh(cmds []CommandSpec) string {
                         '(-n --tail)'{-n,--tail}'[number of recent lines to show]:lines:' \
                         '--all[show the entire log file]' \
                         '--menu[show the menu bar log instead of the engine log]' \
+                        '--k8s[show the Kubernetes log instead of the engine log]' \
                         '(-h --help)'{-h,--help}'[show help]'
                     ;;
                 reset)
                     _arguments \
                         '--cache[also remove cached engine OCI image layers]' \
                         '--all[remove the entire state directory and the "ashore" Docker context]' \
+                        '(-y --yes)'{-y,--yes}'[skip confirmation prompt]' \
+                        '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+_ashore_k8s() {
+    local -a subcommands
+    subcommands=(
+        'start:start k3s and configure the "ashore" kubectl context'
+        'stop:stop k3s'
+        'restart:restart k3s'
+        'status:show Kubernetes status'
+        'logs:show Kubernetes logs'
+        'load:load Docker image(s) from Ashore into k3s'
+        'use:switch the active kubectl context to "ashore"'
+        'kubeconfig:print the k3s kubeconfig path'
+        'reset:stop k3s and wipe only Kubernetes cluster state'
+    )
+
+    local curcontext="$curcontext" state line
+    typeset -A opt_args
+
+    _arguments -C \
+        '(-h --help)'{-h,--help}'[show help]' \
+        '1:subcommand:->subcommand' \
+        '*::arg:->args'
+
+    case "$state" in
+        subcommand)
+            _describe -t subcommands 'k8s subcommand' subcommands
+            ;;
+        args)
+            case "${line[1]}" in
+                start|restart)
+                    _arguments \
+                        '--no-kubeconfig[do not merge or switch the kubectl context]' \
+                        '(-v --verbose)'{-v,--verbose}'[stream Kubernetes startup logs]' \
+                        '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                stop)
+                    _arguments \
+                        '--force[force-kill Kubernetes immediately]' \
+                        '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                status)
+                    _arguments \
+                        '--json[print status as JSON]' \
+                        '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                logs)
+                    _arguments \
+                        '(-f --follow)'{-f,--follow}'[follow log output]' \
+                        '(-n --tail)'{-n,--tail}'[number of recent lines to show]:lines:' \
+                        '--all[show the entire log file]' \
+                        '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                load)
+                    _arguments \
+                        '(-h --help)'{-h,--help}'[show help]' \
+                        '*:image:'
+                    ;;
+                use|kubeconfig)
+                    _arguments \
+                        '(-h --help)'{-h,--help}'[show help]'
+                    ;;
+                reset)
+                    _arguments \
                         '(-y --yes)'{-y,--yes}'[skip confirmation prompt]' \
                         '(-h --help)'{-h,--help}'[show help]'
                     ;;
@@ -285,7 +366,7 @@ _ashore_config_set() {
             ;;
         value)
             case "${line[1]}" in
-                auto-publish|autopublish|menu)
+                auto-publish|autopublish|menu|k8s|k8s.enabled|kubernetes|k8s.auto-publish|k8s.autopublish)
                     _values 'boolean' 'true' 'false'
                     ;;
                 volume-dir|volumedir|cache-dir|cachedir)
@@ -392,13 +473,47 @@ func generateBash(cmds []CommandSpec) string {
 
     case "$cmd" in
         start|restart)
-            COMPREPLY=( $(compgen -W "--no-menu --no-context -v --verbose -h --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--no-menu --no-context --k8s -v --verbose -h --help" -- "$cur") )
             ;;
         stop)
             COMPREPLY=( $(compgen -W "--force --keep-menu -h --help" -- "$cur") )
             ;;
         status)
             COMPREPLY=( $(compgen -W "--json -h --help" -- "$cur") )
+            ;;
+        k8s)
+            if [[ ${#pos[@]} -eq 0 ]]; then
+                if [[ "$cur" == -* ]]; then
+                    COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+                else
+                    COMPREPLY=( $(compgen -W "start stop restart status logs load use kubeconfig reset" -- "$cur") )
+                fi
+                return 0
+            fi
+            local sub="${pos[0]}"
+            case "$sub" in
+                start|restart)
+                    COMPREPLY=( $(compgen -W "--no-kubeconfig -v --verbose -h --help" -- "$cur") )
+                    ;;
+                stop)
+                    COMPREPLY=( $(compgen -W "--force -h --help" -- "$cur") )
+                    ;;
+                status)
+                    COMPREPLY=( $(compgen -W "--json -h --help" -- "$cur") )
+                    ;;
+                logs)
+                    if [[ "$prev" == "-n" || "$prev" == "--tail" ]]; then
+                        return 0
+                    fi
+                    COMPREPLY=( $(compgen -W "-f --follow -n --tail --all -h --help" -- "$cur") )
+                    ;;
+                load|use|kubeconfig)
+                    COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+                    ;;
+                reset)
+                    COMPREPLY=( $(compgen -W "-y --yes -h --help" -- "$cur") )
+                    ;;
+            esac
             ;;
         mount)
             if [[ ${#pos[@]} -eq 0 ]]; then
@@ -446,7 +561,7 @@ func generateBash(cmds []CommandSpec) string {
                         COMPREPLY=( $(compgen -W "$config_keys" -- "$cur") )
                     elif [[ ${#pos[@]} -eq 2 ]]; then
                         case "${pos[1]}" in
-                            auto-publish|autopublish|menu)
+                            auto-publish|autopublish|menu|k8s|k8s.enabled|kubernetes|k8s.auto-publish|k8s.autopublish)
                                 COMPREPLY=( $(compgen -W "true false" -- "$cur") )
                                 ;;
                             volume-dir|volumedir|cache-dir|cachedir)
@@ -481,7 +596,7 @@ func generateBash(cmds []CommandSpec) string {
             if [[ "$prev" == "-n" || "$prev" == "--tail" ]]; then
                 return 0
             fi
-            COMPREPLY=( $(compgen -W "-f --follow -n --tail --all --menu -h --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "-f --follow -n --tail --all --menu --k8s -h --help" -- "$cur") )
             ;;
         reset)
             COMPREPLY=( $(compgen -W "--cache --all -y --yes -h --help" -- "$cur") )
@@ -582,6 +697,7 @@ complete -c ashore -n '__ashore_needs_command' -s v -l version -d 'print version
 for __ashore_cmd in start restart
     complete -c ashore -n "__ashore_using_command $__ashore_cmd" -l no-menu -d 'do not launch the menu bar status item'
     complete -c ashore -n "__ashore_using_command $__ashore_cmd" -l no-context -d 'do not create or switch the Docker CLI context'
+    complete -c ashore -n "__ashore_using_command $__ashore_cmd" -l k8s -d 'also start Kubernetes (k3s)'
     complete -c ashore -n "__ashore_using_command $__ashore_cmd" -s v -l verbose -d 'stream engine startup logs'
     complete -c ashore -n "__ashore_using_command $__ashore_cmd" -s h -l help -d 'show help'
 end
@@ -594,6 +710,36 @@ complete -c ashore -n '__ashore_using_command stop' -s h -l help -d 'show help'
 # status
 complete -c ashore -n '__ashore_using_command status' -l json -d 'print status as JSON'
 complete -c ashore -n '__ashore_using_command status' -s h -l help -d 'show help'
+
+# k8s
+complete -c ashore -n '__ashore_needs_subcommand k8s' -s h -l help -d 'show help'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'start' -d 'start k3s and configure the "ashore" kubectl context'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'stop' -d 'stop k3s'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'restart' -d 'restart k3s'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'status' -d 'show Kubernetes status'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'logs' -d 'show Kubernetes logs'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'load' -d 'load Docker image(s) from Ashore into k3s'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'use' -d 'switch the active kubectl context to "ashore"'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'kubeconfig' -d 'print the k3s kubeconfig path'
+complete -c ashore -n '__ashore_needs_subcommand k8s' -a 'reset' -d 'stop k3s and wipe only Kubernetes cluster state'
+for __ashore_sub in start restart
+    complete -c ashore -n "__ashore_using_subcommand k8s $__ashore_sub" -l no-kubeconfig -d 'do not merge or switch the kubectl context'
+    complete -c ashore -n "__ashore_using_subcommand k8s $__ashore_sub" -s v -l verbose -d 'stream Kubernetes startup logs'
+    complete -c ashore -n "__ashore_using_subcommand k8s $__ashore_sub" -s h -l help -d 'show help'
+end
+complete -c ashore -n '__ashore_using_subcommand k8s stop' -l force -d 'force-kill Kubernetes immediately'
+complete -c ashore -n '__ashore_using_subcommand k8s stop' -s h -l help -d 'show help'
+complete -c ashore -n '__ashore_using_subcommand k8s status' -l json -d 'print status as JSON'
+complete -c ashore -n '__ashore_using_subcommand k8s status' -s h -l help -d 'show help'
+complete -c ashore -n '__ashore_using_subcommand k8s logs' -s f -l follow -d 'follow log output'
+complete -c ashore -n '__ashore_using_subcommand k8s logs' -s n -l tail -r -d 'number of recent lines to show'
+complete -c ashore -n '__ashore_using_subcommand k8s logs' -l all -d 'show the entire log file'
+complete -c ashore -n '__ashore_using_subcommand k8s logs' -s h -l help -d 'show help'
+for __ashore_sub in load use kubeconfig
+    complete -c ashore -n "__ashore_using_subcommand k8s $__ashore_sub" -s h -l help -d 'show help'
+end
+complete -c ashore -n '__ashore_using_subcommand k8s reset' -s y -l yes -d 'skip confirmation prompt'
+complete -c ashore -n '__ashore_using_subcommand k8s reset' -s h -l help -d 'show help'
 
 # mount
 complete -c ashore -n '__ashore_needs_subcommand mount' -s h -l help -d 'show help'
@@ -624,7 +770,7 @@ complete -c ashore -n '__ashore_using_subcommand config set' -s h -l help -d 'sh
 		fmt.Fprintf(&b, "complete -c ashore -n '__ashore_config_set_needs_key' -a '%s' -d '%s'\n",
 			escapeFishSingleQuote(k.Name), escapeFishSingleQuote(k.Summary))
 	}
-	b.WriteString(`complete -c ashore -n '__ashore_config_set_key auto-publish autopublish menu' -a 'true false'
+	b.WriteString(`complete -c ashore -n '__ashore_config_set_key auto-publish autopublish menu k8s k8s.enabled kubernetes k8s.auto-publish k8s.autopublish' -a 'true false'
 complete -c ashore -n '__ashore_config_set_key volume-dir volumedir cache-dir cachedir' -a '(__fish_complete_directories)'
 complete -c ashore -n '__ashore_config_set_key socket' -F
 complete -c ashore -n '__ashore_using_subcommand config edit' -s h -l help -d 'show help'
@@ -646,6 +792,7 @@ complete -c ashore -n '__ashore_using_command logs' -s f -l follow -d 'follow lo
 complete -c ashore -n '__ashore_using_command logs' -s n -l tail -r -d 'number of recent lines to show'
 complete -c ashore -n '__ashore_using_command logs' -l all -d 'show the entire log file'
 complete -c ashore -n '__ashore_using_command logs' -l menu -d 'show the menu bar log instead of the engine log'
+complete -c ashore -n '__ashore_using_command logs' -l k8s -d 'show the Kubernetes log instead of the engine log'
 complete -c ashore -n '__ashore_using_command logs' -s h -l help -d 'show help'
 
 # reset

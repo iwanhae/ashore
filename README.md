@@ -20,7 +20,8 @@ Ashore runs `dockerd` directly inside a single [gvx](https://github.com/gfire-si
 
 ## Highlights
 
-- **No Linux VM overhead** — Boots `docker:dind` inside a `gvx` sandbox with `dockerd` as PID 1; images and containers persist across restarts in an ext4 volume.
+- **No Linux VM overhead** — Boots `docker:dind` (and optionally `rancher/k3s` for Kubernetes) inside `gvx` sandboxes; images, containers, and cluster state persist across restarts in ext4 volumes.
+- **Built-in single-node Kubernetes (`k3s`)** — Opt-in `ashore k8s start` boots an unmodified `rancher/k3s` node, merges and activates the `ashore` `kubectl` context automatically, and streams local Docker images into `k3s` with `ashore k8s load <image>`.
 - **Drop-in Docker CLI integration** — Automatically creates and activates the `ashore` Docker context (`unix://~/.ashore/docker.sock`) so `docker` and `docker compose` work out of the box.
 - **Native macOS menu bar** — Live CPU, memory, and network sparklines per container, clickable forwarded port badges, right-click container actions, Docker context switching, and in-panel error diagnostics.
 - **macOS daily-driver ready** — Login autostart via LaunchAgent (`ashore autostart`), sleep/wake handling, automatic log rotation, shell completions (`zsh`/`bash`/`fish`), and verified self-upgrades (`ashore upgrade`).
@@ -102,9 +103,32 @@ ashore upgrade --restart
 | **Left-click status icon** | Opens the live panel with total & per-container CPU, memory, Rx/Tx sparklines, container status, and an inline error banner if startup or the engine fails. |
 | **Click a port badge** | Opens `http://127.0.0.1:<port>` in your default browser; **Option-click** copies the URL; `+N` reveals overflow ports. |
 | **Right-click a container row** | **Copy Name**, **Copy Container ID**, **Open Logs in Terminal**, **Open Shell in Terminal**, **Restart Container**, **Stop Container**. |
-| **Right-click status icon** | **Start / Stop / Restart Engine**, Docker context status & one-click switch to `ashore`, **Open Engine Log**, **Open Config**, **Reveal State Folder**, **Copy DOCKER_HOST**, **Quit Ashore**. |
+| **Right-click status icon** | **Start / Stop / Restart Engine**, Docker context status & one-click switch to `ashore`, **Start / Stop / Restart Kubernetes** & `kubectl` context switch, **Open Engine / Kubernetes Log**, **Open Config**, **Reveal State Folder**, **Copy DOCKER_HOST / KUBECONFIG**, **Quit Ashore**. |
 
 ## Daily Workflows
+
+### Built-in Kubernetes (`k3s`)
+
+Ashore includes an optional single-node `rancher/k3s` cluster that runs in its own `gvx` sandbox (zero overhead when unused):
+
+```sh
+# Start k3s and automatically configure the "ashore" kubectl context
+ashore k8s start
+
+# Verify the cluster
+kubectl get nodes
+
+# Load a locally built Docker image directly into k3s (no registry push needed)
+docker build -t myapp:dev .
+ashore k8s load myapp:dev
+
+# Auto-start Kubernetes whenever `ashore start` runs (optional)
+ashore config set k8s true
+
+# Stop or reset only Kubernetes (leaves Docker images/containers intact)
+ashore k8s stop
+ashore k8s reset
+```
 
 ### Host Directory Mounts
 
@@ -171,6 +195,12 @@ ashore config edit                      # open config.json in $VISUAL / $EDITOR 
 | `socket` | `~/.ashore/docker.sock` | Host Unix socket path exposed to the Docker CLI. |
 | `volume-dir` | `~/.ashore/volumes` | Directory storing ext4 volume images. |
 | `cache-dir` | `~/.ashore/cache` | Directory caching pulled engine OCI layers. |
+| `k8s` | `false` | Automatically start Kubernetes (`k3s`) with `ashore start`. |
+| `k8s.image` | `rancher/k3s:v1.37.4-k3s1` | OCI image executed inside the Kubernetes `gvx` sandbox. |
+| `k8s.volume` | `k3s` | ext4 volume name mounted at `/var/lib/rancher`. |
+| `k8s.port` | `6443` | Host loopback (`127.0.0.1`) port for the Kubernetes API server. |
+| `k8s.memory` | `auto` (`0`) | Memory limit for the Kubernetes sandbox (e.g. `auto`, `4g`). |
+| `k8s.auto-publish` | `true` | Automatically forward listening TCP ports in the `k3s` sandbox to `127.0.0.1`. |
 
 ### State Directory Layout
 
@@ -193,10 +223,11 @@ Run `ashore <command> --help` for full flag details. Flags may appear before or 
 
 | Command | Description |
 | :--- | :--- |
-| `ashore start [--no-menu] [--no-context] [-v]` | Start the engine, activate the `ashore` Docker context, and launch the menu bar. |
-| `ashore stop [--force] [--keep-menu]` | Stop the engine and close the menu bar. |
-| `ashore restart [--no-menu] [--no-context] [-v]` | Restart the engine cleanly. |
-| `ashore status [--json]` | Show engine, Docker API, active context, and mount status. |
+| `ashore start [--no-menu] [--no-context] [--k8s] [-v]` | Start the engine, activate the `ashore` Docker context, and launch the menu bar (`--k8s` also starts Kubernetes). |
+| `ashore stop [--force] [--keep-menu]` | Stop the engine, Kubernetes (if running), and close the menu bar. |
+| `ashore restart [--no-menu] [--no-context] [--k8s] [-v]` | Restart the engine cleanly. |
+| `ashore status [--json]` | Show engine, Docker API, active context, mount, and Kubernetes status. |
+| `ashore k8s <start\|stop\|restart\|status\|logs\|load\|use\|kubeconfig\|reset>` | Manage the built-in single-node `k3s` Kubernetes cluster. |
 
 ### Configuration
 
@@ -212,7 +243,7 @@ Run `ashore <command> --help` for full flag details. Flags may appear before or 
 
 | Command | Description |
 | :--- | :--- |
-| `ashore logs [-f] [-n 100] [--all] [--menu]` | View or follow engine or menu bar logs. |
+| `ashore logs [-f] [-n 100] [--all] [--k8s] [--menu]` | View or follow engine, Kubernetes, or menu bar logs. |
 | `ashore doctor` | Verify macOS prerequisites, codesigning, config, LaunchAgent, Docker context, and health. |
 | `ashore reset [--cache] [--all] [-y]` | Stop Ashore and wipe stored volumes (`--cache` also clears OCI cache, `--all` removes `~/.ashore` and the Docker context). |
 | `ashore upgrade [--check] [--version vX.Y.Z] [--restart]` | Check for or install a release from GitHub with SHA-256 verification. |

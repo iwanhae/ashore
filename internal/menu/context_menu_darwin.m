@@ -2,6 +2,7 @@
 
 static id gRightClickMonitor;
 static NSDictionary *gDockerContext;
+static NSDictionary *gK8sStatus;
 
 @interface AshorePanel (ContextMenu)
 - (void)openEngineLog:(id)sender;
@@ -9,6 +10,12 @@ static NSDictionary *gDockerContext;
 - (void)revealStateFolder:(id)sender;
 - (void)copyDockerHost:(id)sender;
 - (void)useDockerContext:(id)sender;
+- (void)k8sStart:(id)sender;
+- (void)k8sStop:(id)sender;
+- (void)k8sRestart:(id)sender;
+- (void)useKubeContext:(id)sender;
+- (void)openK8sLog:(id)sender;
+- (void)copyKubeconfig:(id)sender;
 @end
 
 @implementation AshorePanel (ContextMenu)
@@ -36,6 +43,36 @@ static NSDictionary *gDockerContext;
 - (void)useDockerContext:(id)sender {
 	(void)sender;
 	ashoreOnUseContext();
+}
+
+- (void)k8sStart:(id)sender {
+	(void)sender;
+	ashoreOnK8sStart();
+}
+
+- (void)k8sStop:(id)sender {
+	(void)sender;
+	ashoreOnK8sStop();
+}
+
+- (void)k8sRestart:(id)sender {
+	(void)sender;
+	ashoreOnK8sRestart();
+}
+
+- (void)useKubeContext:(id)sender {
+	(void)sender;
+	ashoreOnUseKubeContext();
+}
+
+- (void)openK8sLog:(id)sender {
+	(void)sender;
+	ashoreOnOpenK8sLog();
+}
+
+- (void)copyKubeconfig:(id)sender {
+	(void)sender;
+	ashoreOnCopyKubeconfig();
 }
 
 @end
@@ -104,6 +141,81 @@ static void addDockerContextMenuItems(NSMenu *menu) {
 	[menu addItem:contextMenuItem(title, @selector(useDockerContext:))];
 }
 
+void AshoreMenuApplyK8s(const char *json) {
+	if (json == NULL) {
+		return;
+	}
+	@autoreleasepool {
+		NSString *s = [NSString stringWithUTF8String:json];
+		if (s == nil) {
+			return;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			NSData *data = [s dataUsingEncoding:NSUTF8StringEncoding];
+			if (data == nil) {
+				return;
+			}
+			id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+			if ([obj isKindOfClass:[NSDictionary class]]) {
+				gK8sStatus = obj;
+			}
+		});
+	}
+}
+
+static void addK8sMenuItems(NSMenu *menu) {
+	if (gK8sStatus == nil) {
+		[menu addItem:disabledMenuItem(@"Kubernetes: checking…")];
+		[menu addItem:contextMenuItem(@"Start Kubernetes", @selector(k8sStart:))];
+		[menu addItem:contextMenuItem(@"Open Kubernetes Log", @selector(openK8sLog:))];
+		[menu addItem:contextMenuItem(@"Copy KUBECONFIG", @selector(copyKubeconfig:))];
+		return;
+	}
+	id stateObj = gK8sStatus[@"state"];
+	NSString *state = [stateObj isKindOfClass:[NSString class]] ? stateObj : @"stopped";
+	BOOL running = [state isEqualToString:@"running"] || [state isEqualToString:@"starting"];
+	if ([state isEqualToString:@"running"]) {
+		[menu addItem:disabledMenuItem(@"Kubernetes: running")];
+	} else if ([state isEqualToString:@"starting"]) {
+		[menu addItem:disabledMenuItem(@"Kubernetes: starting…")];
+	} else {
+		[menu addItem:disabledMenuItem(@"Kubernetes: stopped")];
+	}
+	if (running) {
+		[menu addItem:contextMenuItem(@"Restart Kubernetes", @selector(k8sRestart:))];
+		[menu addItem:contextMenuItem(@"Stop Kubernetes", @selector(k8sStop:))];
+	} else {
+		[menu addItem:contextMenuItem(@"Start Kubernetes", @selector(k8sStart:))];
+	}
+
+	id kubectlObj = gK8sStatus[@"kubectlAvailable"];
+	BOOL kubectlAvailable = [kubectlObj isKindOfClass:[NSNumber class]] && [kubectlObj boolValue];
+	if (!kubectlAvailable) {
+		[menu addItem:disabledMenuItem(@"kubectl not found")];
+	} else {
+		id isAshoreObj = gK8sStatus[@"contextIsAshore"];
+		BOOL isAshore = [isAshoreObj isKindOfClass:[NSNumber class]] && [isAshoreObj boolValue];
+		id kcEnvObj = gK8sStatus[@"kubeconfigEnv"];
+		NSString *kcEnv = [kcEnvObj isKindOfClass:[NSString class]] ? kcEnvObj : @"";
+		if (isAshore) {
+			NSString *title = kcEnv.length > 0
+				? @"Kube Context: ashore ✓ (KUBECONFIG set)"
+				: @"Kube Context: ashore ✓";
+			[menu addItem:disabledMenuItem(title)];
+		} else {
+			id activeObj = gK8sStatus[@"activeContext"];
+			NSString *active = [activeObj isKindOfClass:[NSString class]] ? activeObj : @"";
+			NSString *title = (active.length > 0 && ![active isEqualToString:@"ashore"])
+				? [NSString stringWithFormat:@"Use \"ashore\" Kube Context (current: %@)", active]
+				: @"Use \"ashore\" Kube Context";
+			[menu addItem:contextMenuItem(title, @selector(useKubeContext:))];
+		}
+	}
+
+	[menu addItem:contextMenuItem(@"Open Kubernetes Log", @selector(openK8sLog:))];
+	[menu addItem:contextMenuItem(@"Copy KUBECONFIG", @selector(copyKubeconfig:))];
+}
+
 void AshoreMenuOpenPath(const char *path) {
 	if (path == NULL) {
 		return;
@@ -169,6 +281,8 @@ void ashoreShowContextMenu(void) {
 	[menu addItem:contextMenuItem(running ? @"Stop Engine" : @"Start Engine", @selector(startStop:))];
 	[menu addItem:[NSMenuItem separatorItem]];
 	addDockerContextMenuItems(menu);
+	[menu addItem:[NSMenuItem separatorItem]];
+	addK8sMenuItems(menu);
 	[menu addItem:[NSMenuItem separatorItem]];
 	[menu addItem:contextMenuItem(@"Open Engine Log", @selector(openEngineLog:))];
 	[menu addItem:contextMenuItem(@"Open Config", @selector(openConfig:))];

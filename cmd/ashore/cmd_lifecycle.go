@@ -45,10 +45,11 @@ func runStart(ctx context.Context, stateDir string, args []string, _ io.Reader, 
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.BoolVar(&opts.NoMenu, "no-menu", false, "do not launch the menu bar status item")
 	fs.BoolVar(&opts.NoContext, "no-context", false, "do not create or switch the Docker CLI context")
+	fs.BoolVar(&opts.WithK8s, "k8s", false, "also start the built-in Kubernetes (k3s) cluster")
 	fs.BoolVar(&opts.Verbose, "verbose", false, "stream engine startup logs")
 	fs.BoolVar(&opts.Verbose, "v", false, "stream engine startup logs")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: ashore start [--no-menu] [--no-context] [-v|--verbose]")
+		fmt.Fprintln(stderr, "Usage: ashore start [--no-menu] [--no-context] [--k8s] [-v|--verbose]")
 		fs.PrintDefaults()
 	}
 	if code, ok := parseFlags(fs, args, 0, stderr); !ok {
@@ -83,10 +84,11 @@ func runRestart(ctx context.Context, stateDir string, args []string, _ io.Reader
 	fs := flag.NewFlagSet("restart", flag.ContinueOnError)
 	fs.BoolVar(&opts.NoMenu, "no-menu", false, "do not launch the menu bar status item")
 	fs.BoolVar(&opts.NoContext, "no-context", false, "do not create or switch the Docker CLI context")
+	fs.BoolVar(&opts.WithK8s, "k8s", false, "also start the built-in Kubernetes (k3s) cluster")
 	fs.BoolVar(&opts.Verbose, "verbose", false, "stream engine startup logs")
 	fs.BoolVar(&opts.Verbose, "v", false, "stream engine startup logs")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: ashore restart [--no-menu] [--no-context] [-v|--verbose]")
+		fmt.Fprintln(stderr, "Usage: ashore restart [--no-menu] [--no-context] [--k8s] [-v|--verbose]")
 		fs.PrintDefaults()
 	}
 	if code, ok := parseFlags(fs, args, 0, stderr); !ok {

@@ -10,6 +10,7 @@ import (
 	"ashore/internal/autostart"
 	"ashore/internal/config"
 	"ashore/internal/dockerctx"
+	"ashore/internal/kubectx"
 )
 
 var (
@@ -41,6 +42,9 @@ func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout, stderr i
 	if opts.All {
 		items = append(items, fmt.Sprintf("State directory: %s (config, volumes, cache, logs)", stateDir))
 		items = append(items, fmt.Sprintf("Docker context:  %s", dockerctx.ContextName))
+		if kubectx.Inspect().AshoreExists {
+			items = append(items, fmt.Sprintf("Kube context:    %s", kubectx.ContextName))
+		}
 		if p, err := autostartPlistPath(); err == nil {
 			if info, _ := autostartStatus(p, ""); info.Enabled {
 				autostartPath = p
@@ -79,6 +83,9 @@ func Reset(stateDir string, opts ResetOptions, stdin io.Reader, stdout, stderr i
 	if opts.All {
 		if err := dockerctxRemove(); err != nil {
 			fmt.Fprintf(stderr, "warning: could not remove docker context %q: %v\n", dockerctx.ContextName, err)
+		}
+		if err := kubectxRemove(); err != nil {
+			fmt.Fprintf(stderr, "warning: could not remove kubectl context %q: %v\n", kubectx.ContextName, err)
 		}
 		if autostartPath != "" {
 			if err := autostartDisable(); err != nil {

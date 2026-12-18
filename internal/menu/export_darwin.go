@@ -186,6 +186,60 @@ func ashoreOnUseContext() {
 	}()
 }
 
+//export ashoreOnK8sStart
+func ashoreOnK8sStart() {
+	app.k8s.Start(app.stateDir())
+}
+
+//export ashoreOnK8sStop
+func ashoreOnK8sStop() {
+	app.k8s.Stop(app.stateDir())
+}
+
+//export ashoreOnK8sRestart
+func ashoreOnK8sRestart() {
+	app.k8s.Restart(app.stateDir())
+}
+
+//export ashoreOnUseKubeContext
+func ashoreOnUseKubeContext() {
+	dir := app.stateDir()
+	go func() {
+		if err := app.k8s.UseAshore(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "ashore: use kube context: %v\n", err)
+		}
+	}()
+}
+
+//export ashoreOnOpenK8sLog
+func ashoreOnOpenK8sLog() {
+	dir := app.stateDir()
+	go func() {
+		path, revealOnly := openK8sLogPath(dir)
+		if path == "" {
+			return
+		}
+		if revealOnly {
+			revealPathInWorkspace(path)
+			return
+		}
+		openPathInWorkspace(path)
+	}()
+}
+
+//export ashoreOnCopyKubeconfig
+func ashoreOnCopyKubeconfig() {
+	dir := app.stateDir()
+	go func() {
+		val, err := kubeconfigEnvValue(dir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ashore: copy KUBECONFIG: %v\n", err)
+			return
+		}
+		copyStringToPasteboard(val)
+	}()
+}
+
 //export ashoreOnContainerStop
 func ashoreOnContainerStop(id *C.char) {
 	if id == nil {

@@ -227,6 +227,16 @@ func runConfig(ctx context.Context, stateDir string, args []string, stdin io.Rea
 		fmt.Fprintf(stdout, "Volume:       %s (%s)\n", cfg.Volume, cfg.VolumeDir)
 		fmt.Fprintf(stdout, "Cache:        %s\n", cfg.CacheDir)
 		fmt.Fprintf(stdout, "Mounts:       %d\n", len(cfg.Mounts))
+		fmt.Fprintf(stdout, "K8s enabled:  %t\n", cfg.K8s.Enabled)
+		fmt.Fprintf(stdout, "K8s image:    %s\n", cfg.K8s.Image)
+		fmt.Fprintf(stdout, "K8s port:     %d\n", cfg.K8s.Port)
+		if cfg.K8s.MemoryMB > 0 {
+			fmt.Fprintf(stdout, "K8s memory:   %d MB\n", cfg.K8s.MemoryMB)
+		} else {
+			fmt.Fprintln(stdout, "K8s memory:   auto")
+		}
+		fmt.Fprintf(stdout, "K8s volume:   %s\n", cfg.K8s.Volume)
+		fmt.Fprintf(stdout, "K8s auto-pub: %t\n", cfg.K8s.AutoPublishEnabled())
 		return 0, nil
 
 	case "path":
@@ -244,7 +254,7 @@ func runConfig(ctx context.Context, stateDir string, args []string, stdin io.Rea
 		fs.BoolVar(&restart, "restart", false, "restart Ashore if running to apply immediately")
 		fs.Usage = func() {
 			fmt.Fprintln(stderr, "Usage: ashore config set [--restart] <key> <value>")
-			fmt.Fprintln(stderr, "Keys: memory, image, volume, auto-publish, menu, socket, volume-dir, cache-dir")
+			fmt.Fprintln(stderr, "Keys: memory, image, volume, auto-publish, menu, socket, volume-dir, cache-dir, k8s, k8s.image, k8s.volume, k8s.port, k8s.memory, k8s.auto-publish")
 			fs.PrintDefaults()
 		}
 		if code, ok := parseFlags(fs, subArgs, 2, stderr); !ok {

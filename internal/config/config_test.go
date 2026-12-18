@@ -326,3 +326,54 @@ func TestRejectDuplicateGuestMount(t *testing.T) {
 		}
 	})
 }
+
+func TestK8sConfigDefaultsAndSetKey(t *testing.T) {
+	dir := shortDir(t)
+	cfg := Default(dir)
+	if cfg.K8s.Enabled {
+		t.Fatal("K8s.Enabled should default to false")
+	}
+	if cfg.K8s.Image != DefaultK8sImage || cfg.K8s.Volume != DefaultK8sVolume || cfg.K8s.Port != DefaultK8sPort {
+		t.Fatalf("unexpected K8s defaults: %+v", cfg.K8s)
+	}
+	if !cfg.K8s.AutoPublishEnabled() {
+		t.Fatal("K8s.AutoPublishEnabled should default to true")
+	}
+
+	if err := SetKey(dir, &cfg, "k8s", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKey(dir, &cfg, "k8s.port", "7443"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKey(dir, &cfg, "k8s.memory", "6g"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKey(dir, &cfg, "k8s.auto-publish", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKey(dir, &cfg, "k8s.image", "rancher/k3s:v1.37.4-k3s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKey(dir, &cfg, "k8s.volume", "my-k3s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.K8s.Enabled || loaded.K8s.Port != 7443 || loaded.K8s.MemoryMB != 6144 || loaded.K8s.AutoPublishEnabled() || loaded.K8s.Volume != "my-k3s" {
+		t.Fatalf("loaded.K8s = %+v", loaded.K8s)
+	}
+
+	if err := SetKey(dir, &cfg, "k8s.port", "70000"); err == nil {
+		t.Fatal("expected error for out-of-range k8s.port")
+	}
+	if err := SetKey(dir, &cfg, "k8s.volume", cfg.Volume); err == nil {
+		t.Fatal("expected error when k8s.volume collides with docker volume")
+	}
+}

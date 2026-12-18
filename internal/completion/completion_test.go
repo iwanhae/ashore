@@ -15,6 +15,7 @@ func sampleCommands() []CommandSpec {
 		{Name: "stop", Summary: "stop Ashore and close the menu bar"},
 		{Name: "restart", Summary: "restart Ashore"},
 		{Name: "status", Summary: "show engine, API, Docker context, and mount status"},
+		{Name: "k8s", Summary: "manage the built-in k3s Kubernetes cluster (start, stop, status, load, ...)"},
 		{Name: "mount", Summary: "manage host directories exposed inside the sandbox (ls, add, rm)"},
 		{Name: "config", Summary: "view or update ~/.ashore/config.json (show, set, edit, path)"},
 		{Name: "use", Summary: `switch the Docker CLI context to "ashore"`},
@@ -26,6 +27,7 @@ func sampleCommands() []CommandSpec {
 		{Name: "custom-quote", Summary: "handle 'single' and \\backslash\\ safely"},
 		// Hidden internal commands that must never appear.
 		{Name: "__engine", Summary: "internal engine"},
+		{Name: "__k8s", Summary: "internal k8s"},
 		{Name: "__menu", Summary: "internal menu"},
 		{Name: "__menu-preview", Summary: "internal menu preview"},
 	}
@@ -34,30 +36,32 @@ func sampleCommands() []CommandSpec {
 func TestGenerateAllShells(t *testing.T) {
 	cmds := sampleCommands()
 	publicNames := []string{
-		"start", "stop", "restart", "status",
+		"start", "stop", "restart", "status", "k8s",
 		"mount", "config", "use", "completion",
 		"logs", "doctor", "reset", "version",
 		"custom-quote",
 	}
-	hiddenNames := []string{"__engine", "__menu", "__menu-preview"}
+	hiddenNames := []string{"__engine", "__k8s", "__menu", "__menu-preview"}
 	requiredTokens := []string{
 		// Sub-subcommands
 		"ls", "add", "rm",
 		"show", "set", "edit", "path",
+		"load", "kubeconfig",
 		"zsh", "bash", "fish",
 		// Booleans
 		"true", "false",
 	}
 	longFlags := []string{
-		"no-menu", "no-context", "verbose",
+		"no-menu", "no-context", "k8s", "verbose",
 		"force", "keep-menu",
 		"json", "restart",
 		"follow", "tail", "all", "menu",
 		"cache", "yes",
+		"no-kubeconfig",
 	}
 
 	shellMarkers := map[Shell][]string{
-		Zsh:  {"#compdef ashore", "_directories", "compdef _ashore ashore"},
+		Zsh:  {"#compdef ashore", "_ashore_k8s", "_directories", "compdef _ashore ashore"},
 		Bash: {"complete -F _ashore_completions ashore", "compgen -d"},
 		Fish: {"complete -c ashore", "__fish_complete_directories"},
 	}
@@ -154,7 +158,43 @@ func TestGenerateBashRuntimeBehavior(t *testing.T) {
 			name:      "top-level commands",
 			words:     `(ashore "")`,
 			cword:     "1",
-			wantWords: []string{"start", "mount", "config", "completion", "version"},
+			wantWords: []string{"start", "k8s", "mount", "config", "completion", "version"},
+		},
+		{
+			name:      "k8s subcommands",
+			words:     `(ashore k8s "")`,
+			cword:     "2",
+			wantWords: []string{"start", "stop", "restart", "status", "logs", "load", "use", "kubeconfig", "reset"},
+		},
+		{
+			name:      "k8s start flags",
+			words:     `(ashore k8s start --)`,
+			cword:     "3",
+			wantWords: []string{"--no-kubeconfig", "--verbose", "--help"},
+		},
+		{
+			name:      "k8s stop flags",
+			words:     `(ashore k8s stop --)`,
+			cword:     "3",
+			wantWords: []string{"--force", "--help"},
+		},
+		{
+			name:      "k8s status flags",
+			words:     `(ashore k8s status --)`,
+			cword:     "3",
+			wantWords: []string{"--json", "--help"},
+		},
+		{
+			name:      "k8s logs flags",
+			words:     `(ashore k8s logs --)`,
+			cword:     "3",
+			wantWords: []string{"--follow", "--tail", "--all", "--help"},
+		},
+		{
+			name:      "k8s reset flags",
+			words:     `(ashore k8s reset --)`,
+			cword:     "3",
+			wantWords: []string{"--yes", "--help"},
 		},
 		{
 			name:      "mount subcommands",
@@ -172,7 +212,7 @@ func TestGenerateBashRuntimeBehavior(t *testing.T) {
 			name:      "config set keys",
 			words:     `(ashore config set "")`,
 			cword:     "3",
-			wantWords: []string{"memory", "image", "volume", "auto-publish", "menu", "socket", "volume-dir", "cache-dir"},
+			wantWords: []string{"memory", "image", "volume", "auto-publish", "menu", "socket", "volume-dir", "cache-dir", "k8s", "k8s.image", "k8s.volume", "k8s.port", "k8s.memory", "k8s.auto-publish"},
 		},
 		{
 			name:      "config set keys after --restart",
@@ -193,6 +233,36 @@ func TestGenerateBashRuntimeBehavior(t *testing.T) {
 			wantWords: []string{"true", "false"},
 		},
 		{
+			name:      "config set boolean values for k8s",
+			words:     `(ashore config set k8s "")`,
+			cword:     "4",
+			wantWords: []string{"true", "false"},
+		},
+		{
+			name:      "config set boolean values for k8s.enabled",
+			words:     `(ashore config set k8s.enabled "")`,
+			cword:     "4",
+			wantWords: []string{"true", "false"},
+		},
+		{
+			name:      "config set boolean values for kubernetes",
+			words:     `(ashore config set kubernetes "")`,
+			cword:     "4",
+			wantWords: []string{"true", "false"},
+		},
+		{
+			name:      "config set boolean values for k8s.auto-publish",
+			words:     `(ashore config set k8s.auto-publish "")`,
+			cword:     "4",
+			wantWords: []string{"true", "false"},
+		},
+		{
+			name:      "config set boolean values for k8s.autopublish",
+			words:     `(ashore config set k8s.autopublish "")`,
+			cword:     "4",
+			wantWords: []string{"true", "false"},
+		},
+		{
 			name:      "completion shells",
 			words:     `(ashore completion "")`,
 			cword:     "2",
@@ -202,7 +272,13 @@ func TestGenerateBashRuntimeBehavior(t *testing.T) {
 			name:      "start flags",
 			words:     `(ashore start --)`,
 			cword:     "2",
-			wantWords: []string{"--no-menu", "--no-context", "--verbose", "--help"},
+			wantWords: []string{"--no-menu", "--no-context", "--k8s", "--verbose", "--help"},
+		},
+		{
+			name:      "logs flags",
+			words:     `(ashore logs --)`,
+			cword:     "2",
+			wantWords: []string{"--follow", "--tail", "--all", "--menu", "--k8s", "--help"},
 		},
 	}
 

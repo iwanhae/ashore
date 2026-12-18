@@ -16,6 +16,7 @@ import (
 
 	"ashore/internal/config"
 	"ashore/internal/engine"
+	"ashore/internal/k8s"
 	"ashore/internal/menu"
 	"ashore/internal/supervisor"
 )
@@ -125,6 +126,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			break
 		}
 		err = engine.Run(ctx, cfg)
+		if err != nil {
+			code = 1
+		}
+	case supervisor.K8sCommand:
+		cfg, loadErr := config.Load(stateDir)
+		if loadErr != nil {
+			err = loadErr
+			code = 1
+			break
+		}
+		err = k8s.Run(ctx, stateDir, cfg)
 		if err != nil {
 			code = 1
 		}

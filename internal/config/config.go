@@ -25,16 +25,36 @@ const (
 	MenuPidFile = "menu.pid"
 	// MenuLogFile is the menu process stdout and stderr.
 	MenuLogFile = "menu.log"
+	// K8sPidFile records the Kubernetes engine process id.
+	K8sPidFile = "k8s.pid"
+	// K8sLogFile is the Kubernetes engine's stdout and stderr.
+	K8sLogFile = "k8s.log"
+	// K8sControlSock is the gvx control socket for the Kubernetes sandbox.
+	K8sControlSock = "k8s-ctrl.sock"
+	// K8sDirName is the host directory under stateDir mounted at /output in k3s.
+	K8sDirName = "k8s"
+	// K8sKubeconfigFile is the kubeconfig written by k3s inside K8sDirName.
+	K8sKubeconfigFile = "kubeconfig.yaml"
 
 	// DefaultImage is the guest that runs dockerd.
 	DefaultImage = "docker:dind"
 	// DefaultVolume is the ext4 volume mounted at /var/lib/docker.
 	DefaultVolume = "docker"
+	// DefaultK8sImage is the guest that runs k3s.
+	DefaultK8sImage = "rancher/k3s:v1.37.4-k3s1"
+	// DefaultK8sVolume is the ext4 volume mounted at /var/lib/rancher.
+	DefaultK8sVolume = "k3s"
+	// DefaultK8sPort is the default Kubernetes API server port on 127.0.0.1.
+	DefaultK8sPort = 6443
 
 	// GuestDockerSock is dockerd's socket inside the sandbox.
 	GuestDockerSock = "/var/run/docker.sock"
 	// GuestDockerData is dockerd's data directory inside the sandbox.
 	GuestDockerData = "/var/lib/docker"
+	// GuestK3sData is k3s's persistent state directory inside the sandbox.
+	GuestK3sData = "/var/lib/rancher"
+	// GuestK3sOutput is the bind mount directory where k3s writes kubeconfig.yaml.
+	GuestK3sOutput = "/output"
 )
 
 // maxSocketPath is len(sockaddr_un.sun_path)-1 on Darwin.
@@ -48,17 +68,37 @@ type Bind struct {
 	Guest string `json:"guest,omitempty"`
 }
 
+// K8sConfig configures the optional k3s Kubernetes sandbox.
+type K8sConfig struct {
+	Enabled     bool   `json:"enabled,omitempty"`
+	Image       string `json:"image,omitempty"`
+	Volume      string `json:"volume,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	MemoryMB    int64  `json:"memoryMB,omitempty"`
+	AutoPublish *bool  `json:"autoPublish,omitempty"`
+}
+
+// AutoPublishEnabled reports whether k3s should automatically publish guest TCP
+// listeners (such as NodePorts) onto 127.0.0.1.
+func (k K8sConfig) AutoPublishEnabled() bool {
+	if k.AutoPublish == nil {
+		return true
+	}
+	return *k.AutoPublish
+}
+
 // Config is the engine configuration.
 type Config struct {
-	Socket      string `json:"socket"`
-	Image       string `json:"image"`
-	Volume      string `json:"volume"`
-	VolumeDir   string `json:"volumeDir"`
-	CacheDir    string `json:"cacheDir"`
-	MemoryMB    int64  `json:"memoryMB,omitempty"`
-	AutoPublish bool   `json:"autoPublish"`
-	Menu        *bool  `json:"menu,omitempty"`
-	Mounts      []Bind `json:"mounts,omitempty"`
+	Socket      string    `json:"socket"`
+	Image       string    `json:"image"`
+	Volume      string    `json:"volume"`
+	VolumeDir   string    `json:"volumeDir"`
+	CacheDir    string    `json:"cacheDir"`
+	MemoryMB    int64     `json:"memoryMB,omitempty"`
+	AutoPublish bool      `json:"autoPublish"`
+	Menu        *bool     `json:"menu,omitempty"`
+	Mounts      []Bind    `json:"mounts,omitempty"`
+	K8s         K8sConfig `json:"k8s,omitempty"`
 }
 
 // MenuEnabled reports whether the menu bar status item should start with Ashore.
@@ -99,6 +139,11 @@ func Default(stateDir string) Config {
 		VolumeDir:   filepath.Join(stateDir, "volumes"),
 		CacheDir:    filepath.Join(stateDir, "cache"),
 		AutoPublish: true,
+		K8s: K8sConfig{
+			Image:  DefaultK8sImage,
+			Volume: DefaultK8sVolume,
+			Port:   DefaultK8sPort,
+		},
 	}
 }
 
@@ -326,8 +371,36 @@ func SetKey(stateDir string, cfg *Config, key, value string) error {
 			return fmt.Errorf("ashore: invalid boolean %q for %s", value, key)
 		}
 		next.Menu = &b
+	case "k8s", "k8s.enabled", "kubernetes":
+		b, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("ashore: invalid boolean %q for %s", value, key)
+		}
+		next.K8s.Enabled = b
+	case "k8s.image":
+		next.K8s.Image = strings.TrimSpace(value)
+	case "k8s.volume":
+		next.K8s.Volume = strings.TrimSpace(value)
+	case "k8s.port":
+		p, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("ashore: invalid port %q for %s (expected 1-65535)", value, key)
+		}
+		next.K8s.Port = p
+	case "k8s.memory", "k8s.memorymb", "k8s.memory-mb":
+		mb, err := ParseMemoryMB(value)
+		if err != nil {
+			return err
+		}
+		next.K8s.MemoryMB = mb
+	case "k8s.autopublish", "k8s.auto-publish":
+		b, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("ashore: invalid boolean %q for %s", value, key)
+		}
+		next.K8s.AutoPublish = &b
 	default:
-		return fmt.Errorf("ashore: unknown config key %q (valid: memory, image, volume, auto-publish, menu, socket, volume-dir, cache-dir)", key)
+		return fmt.Errorf("ashore: unknown config key %q (valid: memory, image, volume, auto-publish, menu, socket, volume-dir, cache-dir, k8s, k8s.image, k8s.volume, k8s.port, k8s.memory, k8s.auto-publish)", key)
 	}
 	next.fillBlanks(stateDir)
 	if err := next.normalize(stateDir); err != nil {
@@ -340,6 +413,29 @@ func SetKey(stateDir string, cfg *Config, key, value string) error {
 // DockerHost is the DOCKER_HOST value for socket.
 func DockerHost(socket string) string {
 	return "unix://" + socket
+}
+
+// K8sDir returns the host directory mounted at /output inside the k3s sandbox.
+func K8sDir(stateDir string) string {
+	return filepath.Join(stateDir, K8sDirName)
+}
+
+// K8sKubeconfigPath returns the path to the kubeconfig file written by k3s.
+func K8sKubeconfigPath(stateDir string) string {
+	return filepath.Join(stateDir, K8sDirName, K8sKubeconfigFile)
+}
+
+// K8sControlSocket returns the host Unix socket path for the k3s gvx control server.
+func K8sControlSocket(stateDir string) string {
+	return filepath.Join(stateDir, K8sControlSock)
+}
+
+// K8sAPIServerURL returns the loopback HTTPS URL for the Kubernetes API server.
+func K8sAPIServerURL(port int) string {
+	if port <= 0 {
+		port = DefaultK8sPort
+	}
+	return fmt.Sprintf("https://127.0.0.1:%d", port)
 }
 
 func (c *Config) fillBlanks(stateDir string) {
@@ -358,6 +454,15 @@ func (c *Config) fillBlanks(stateDir string) {
 	}
 	if strings.TrimSpace(c.CacheDir) == "" {
 		c.CacheDir = base.CacheDir
+	}
+	if strings.TrimSpace(c.K8s.Image) == "" {
+		c.K8s.Image = base.K8s.Image
+	}
+	if strings.TrimSpace(c.K8s.Volume) == "" {
+		c.K8s.Volume = base.K8s.Volume
+	}
+	if c.K8s.Port == 0 {
+		c.K8s.Port = base.K8s.Port
 	}
 }
 
@@ -383,6 +488,21 @@ func (c *Config) normalize(stateDir string) error {
 	}
 	if len(c.Socket) > maxSocketPath {
 		return fmt.Errorf("ashore: socket path is %d bytes; macOS allows %d", len(c.Socket), maxSocketPath)
+	}
+	if strings.TrimSpace(c.K8s.Image) == "" {
+		return fmt.Errorf("ashore: k8s image is empty")
+	}
+	if !volumeName.MatchString(c.K8s.Volume) {
+		return fmt.Errorf("ashore: k8s volume name %q must match [a-zA-Z0-9][a-zA-Z0-9_.-]*", c.K8s.Volume)
+	}
+	if c.K8s.Volume == c.Volume {
+		return fmt.Errorf("ashore: k8s volume name %q must differ from docker volume name", c.K8s.Volume)
+	}
+	if c.K8s.Port < 1 || c.K8s.Port > 65535 {
+		return fmt.Errorf("ashore: k8s port %d must be between 1 and 65535", c.K8s.Port)
+	}
+	if c.K8s.MemoryMB < 0 {
+		return fmt.Errorf("ashore: k8s memoryMB must be zero or positive")
 	}
 	seenGuests := make(map[string]struct{}, len(c.Mounts))
 	for i := range c.Mounts {

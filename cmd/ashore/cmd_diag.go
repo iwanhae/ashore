@@ -16,7 +16,7 @@ func init() {
 		name:    "logs",
 		group:   groupDiagnostics,
 		order:   10,
-		summary: "show recent engine logs (-f to follow, --menu for menu bar)",
+		summary: "show recent logs (-f to follow, --k8s for Kubernetes, --menu for menu bar)",
 		run:     runLogs,
 	})
 	registerCommand(command{
@@ -51,8 +51,9 @@ func runLogs(ctx context.Context, stateDir string, args []string, _ io.Reader, s
 	fs.IntVar(&opts.Tail, "tail", 100, "number of recent lines to show")
 	fs.BoolVar(&opts.All, "all", false, "show the entire log file")
 	fs.BoolVar(&opts.Menu, "menu", false, "show the menu bar log instead of the engine log")
+	fs.BoolVar(&opts.K8s, "k8s", false, "show the Kubernetes log instead of the engine log")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: ashore logs [-f|--follow] [-n|--tail N] [--all] [--menu]")
+		fmt.Fprintln(stderr, "Usage: ashore logs [-f|--follow] [-n|--tail N] [--all] [--menu] [--k8s]")
 		fs.PrintDefaults()
 	}
 	if code, ok := parseFlags(fs, args, 0, stderr); !ok {
