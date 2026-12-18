@@ -23,6 +23,7 @@ import (
 
 	"ashore/internal/config"
 	"ashore/internal/dockersock"
+	"ashore/internal/k8s"
 	"ashore/internal/series"
 	"ashore/internal/supervisor"
 )
@@ -32,6 +33,7 @@ type menuApp struct {
 	dir       string
 	lifecycle *lifecycleController
 	errors    *errorTracker
+	k8sErrors *errorTracker
 	power     *powerState
 	context   *contextTracker
 	k8s       *k8sTracker
@@ -40,11 +42,20 @@ type menuApp struct {
 
 func newMenuApp() *menuApp {
 	a := &menuApp{
-		errors: &errorTracker{},
-		wake:   make(chan struct{}, 1),
+		errors:    &errorTracker{},
+		k8sErrors: &errorTracker{unexpectedMsg: "Kubernetes exited unexpectedly"},
+		wake:      make(chan struct{}, 1),
 	}
 	a.context = newContextTracker(publishContext)
 	a.k8s = newK8sTracker(publishK8s)
+	a.k8s.poke = a.poke
+	a.k8s.onActionStart = func(op string) {
+		a.k8sErrors.ActionStart(op)
+		a.poke()
+	}
+	a.k8s.onError = func(op string, err error) {
+		a.k8sErrors.RecordError(op, err)
+	}
 	a.lifecycle = newLifecycleController(a.poke, a.errors, a.context)
 	a.power = &powerState{
 		poke: a.poke,
@@ -114,17 +125,29 @@ func sampleLoop(ctx context.Context, stateDir string) {
 	var client *series.Client
 	var socket string
 	var last series.Model
+
+	var k8sSt series.K8sState
+	var k8sClient *series.K8sClient
+	var k8sKey string
+	var k8sLast series.K8sModel
+
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
 		if poll, reset := app.power.PreparePoll(); poll {
 			if reset {
 				st.ResetBaseline()
+				k8sSt.ResetBaseline()
 			}
 			app.context.RefreshAsync(stateDir)
 			app.k8s.RefreshAsync(stateDir)
 			model := takeSample(stateDir, &st, &client, &socket, &last)
 			publish(app.errors.Observe(model))
+			k8sModel := takeK8sSample(stateDir, &k8sSt, &k8sClient, &k8sKey, &k8sLast)
+			if msg := app.k8sErrors.ObserveState(k8sModel.State); msg != "" {
+				k8sModel.Error = msg
+			}
+			publishK8sPanel(k8sModel)
 		}
 		select {
 		case <-ctx.Done():
@@ -170,6 +193,63 @@ func takeSample(stateDir string, st *series.State, client **series.Client, socke
 	return *last
 }
 
+func takeK8sSample(stateDir string, st *series.K8sState, client **series.K8sClient, key *string, last *series.K8sModel) series.K8sModel {
+	cfg, err := config.Load(stateDir)
+	if err != nil {
+		*last = st.Stop(config.DefaultK8sPort)
+		*client = nil
+		*key = ""
+		return *last
+	}
+	port := cfg.K8s.Port
+	if port <= 0 {
+		port = config.DefaultK8sPort
+	}
+	kcPath := config.K8sKubeconfigPath(stateDir)
+	_, runningPID := supervisor.K8sPID(stateDir)
+	ready := k8s.Ready(kcPath, port)
+	if !runningPID && !ready {
+		*last = st.Stop(port)
+		*client = nil
+		*key = ""
+		return *last
+	}
+	if !ready {
+		*last = st.Starting(port)
+		return *last
+	}
+	info, statErr := os.Stat(kcPath)
+	curKey := fmt.Sprintf("%s:%d", kcPath, port)
+	if statErr == nil {
+		curKey = fmt.Sprintf("%s:%d:%d", kcPath, port, info.ModTime().UnixNano())
+	}
+	if *client == nil || *key != curKey {
+		c, err := series.NewK8sClient(kcPath, port)
+		if err != nil {
+			if last.State == "running" {
+				return *last
+			}
+			*last = st.Starting(port)
+			return *last
+		}
+		*client = c
+		*key = curKey
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	snap, err := (*client).Poll(ctx)
+	if err != nil {
+		if last.State == "running" {
+			return *last
+		}
+		*last = st.Starting(port)
+		return *last
+	}
+	snap.Port = port
+	*last = st.Observe(snap)
+	return *last
+}
+
 func publish(model series.Model) {
 	buf, err := json.Marshal(model)
 	if err != nil {
@@ -190,4 +270,14 @@ func publishK8s(payload string) {
 	cstr := C.CString(payload)
 	defer C.free(unsafe.Pointer(cstr))
 	C.AshoreMenuApplyK8s(cstr)
+}
+
+func publishK8sPanel(model series.K8sModel) {
+	buf, err := json.Marshal(model)
+	if err != nil {
+		return
+	}
+	cstr := C.CString(string(buf))
+	defer C.free(unsafe.Pointer(cstr))
+	C.AshoreMenuApplyK8sPanel(cstr)
 }

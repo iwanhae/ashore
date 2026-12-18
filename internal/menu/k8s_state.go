@@ -38,14 +38,17 @@ type k8sTracker struct {
 	refreshing   bool
 	activeCancel context.CancelFunc
 
-	startTimeout time.Duration
-	inspect      func(stateDir string) (supervisor.K8sStatus, error)
-	ensureK8s    func(ctx context.Context, stateDir string) error
-	stopK8s      func(stateDir string, force bool) (bool, bool, error)
-	restartK8s   func(ctx context.Context, stateDir string) error
-	useContext   func(stateDir string) error
-	publish      func(payload string)
-	logf         func(format string, args ...any)
+	startTimeout  time.Duration
+	inspect       func(stateDir string) (supervisor.K8sStatus, error)
+	ensureK8s     func(ctx context.Context, stateDir string) error
+	stopK8s       func(stateDir string, force bool) (bool, bool, error)
+	restartK8s    func(ctx context.Context, stateDir string) error
+	useContext    func(stateDir string) error
+	publish       func(payload string)
+	poke          func()
+	onActionStart func(op string)
+	onError       func(op string, err error)
+	logf          func(format string, args ...any)
 }
 
 func newK8sTracker(publish func(payload string)) *k8sTracker {
@@ -189,6 +192,9 @@ func (t *k8sTracker) Start(stateDir string) {
 	if dir == "" {
 		return
 	}
+	if t.onActionStart != nil {
+		t.onActionStart("start")
+	}
 	go func() {
 		t.actionMu.Lock()
 		defer t.actionMu.Unlock()
@@ -206,8 +212,14 @@ func (t *k8sTracker) Start(stateDir string) {
 		}
 		if err := ensure(ctx, dir); err != nil && !errors.Is(err, context.Canceled) {
 			t.log("ashore: start kubernetes: %v\n", err)
+			if t.onError != nil {
+				t.onError("start", err)
+			}
 		}
 		t.refresh(dir, true)
+		if t.poke != nil {
+			t.poke()
+		}
 	}()
 }
 
@@ -219,6 +231,9 @@ func (t *k8sTracker) Stop(stateDir string) {
 		return
 	}
 	t.cancelActive()
+	if t.onActionStart != nil {
+		t.onActionStart("stop")
+	}
 	go func() {
 		t.actionMu.Lock()
 		defer t.actionMu.Unlock()
@@ -229,8 +244,14 @@ func (t *k8sTracker) Stop(stateDir string) {
 		}
 		if _, _, err := stop(dir, false); err != nil && !errors.Is(err, context.Canceled) {
 			t.log("ashore: stop kubernetes: %v\n", err)
+			if t.onError != nil {
+				t.onError("stop", err)
+			}
 		}
 		t.refresh(dir, true)
+		if t.poke != nil {
+			t.poke()
+		}
 	}()
 }
 
@@ -242,6 +263,9 @@ func (t *k8sTracker) Restart(stateDir string) {
 		return
 	}
 	t.cancelActive()
+	if t.onActionStart != nil {
+		t.onActionStart("restart")
+	}
 	go func() {
 		t.actionMu.Lock()
 		defer t.actionMu.Unlock()
@@ -259,8 +283,14 @@ func (t *k8sTracker) Restart(stateDir string) {
 		}
 		if err := restart(ctx, dir); err != nil && !errors.Is(err, context.Canceled) {
 			t.log("ashore: restart kubernetes: %v\n", err)
+			if t.onError != nil {
+				t.onError("restart", err)
+			}
 		}
 		t.refresh(dir, true)
+		if t.poke != nil {
+			t.poke()
+		}
 	}()
 }
 

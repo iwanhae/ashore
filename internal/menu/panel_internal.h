@@ -7,8 +7,9 @@ static const CGFloat kWidth = 360;
 static const CGFloat kPad = 16;
 static const CGFloat kGap = 12;
 static const CGFloat kCol = (kWidth - 2 * kPad - 2 * kGap) / 3.0;
-static const CGFloat kHeader = 18;
+static const CGFloat kHeader = 22;
 static const CGFloat kAfterHeader = 12;
+static const CGFloat kEmptyState = 36;
 static const CGFloat kErrorGap = 10;
 static const CGFloat kErrorPadX = 10;
 static const CGFloat kErrorPadY = 8;
@@ -25,8 +26,16 @@ static const CGFloat kRowValues = 28;
 static const CGFloat kRowChart = 18;
 static const CGFloat kRowGap = 10;
 static const CGFloat kRow = kRowName + kRowValues + kRowChart + kRowGap;
+static const CGFloat kPodRow = 56;
+static const CGFloat kSystemToggleRow = 28;
+static const CGFloat kEmptyWorkloadsRow = 22;
 // The rows viewport never grows past this; extra rows scroll.
 static const CGFloat kRowsMax = 400;
+
+typedef NS_ENUM(NSInteger, AshoreTab) {
+	AshoreTabDocker = 0,
+	AshoreTabK8s = 1,
+};
 
 BOOL isDark(NSAppearance *appearance);
 
@@ -51,31 +60,53 @@ CGFloat errorSectionHeight(NSDictionary *model);
 NSRect errorBannerRect(NSDictionary *model);
 CGFloat rowsContentHeight(NSDictionary *model);
 CGFloat rowsAreaHeight(NSDictionary *model);
+CGFloat podsContentHeight(NSDictionary *k8sModel, BOOL showSystem);
+CGFloat podsAreaHeight(NSDictionary *k8sModel, BOOL showSystem);
+CGFloat panelHeightForTab(NSDictionary *dockerModel, NSDictionary *k8sModel, AshoreTab tab, BOOL showSystem);
 CGFloat panelHeight(NSDictionary *model);
 
-// AshoreRowsView draws every container row inside the scroll area.
+// AshoreRowsView draws every Docker container row inside the scroll area.
 @interface AshoreRowsView : NSView
 @property(strong) NSArray *rows;
+@end
+
+// AshorePodsView draws Kubernetes pod rows and a collapsible kube-system toggle.
+@interface AshorePodsView : NSView
+@property(strong) NSArray *pods;
+@property(assign) BOOL showSystem;
+@property(copy) void (^onToggleSystem)(void);
 @end
 
 // Plain flipped container so subviews can use top-based frames inside glass.
 @interface AshoreFlippedView : NSView
 @end
 
-// AshoreChromeView draws the header, the status dot, and the aggregate charts.
-// It sits on the material above the scrolled rows.
+// AshoreChromeView draws the header, tab switcher, empty/starting states,
+// error banner, and aggregate charts.
 @interface AshoreChromeView : NSView
 @property(strong) NSDictionary *model;
+@property(strong) NSDictionary *k8sModel;
+@property(assign) AshoreTab activeTab;
+@property(copy) void (^onSelectTab)(AshoreTab tab);
 @end
 
 @interface AshorePanel : NSView
 @property(strong) NSDictionary *model;
+@property(strong) NSDictionary *k8sModel;
+@property(assign) AshoreTab activeTab;
+@property(assign) BOOL userSelectedTab;
+@property(assign) BOOL showSystemPods;
 @property(strong) NSGlassEffectView *material;
 @property(strong) AshoreFlippedView *inner;
 @property(strong) AshoreChromeView *chrome;
 @property(strong) NSScrollView *scroll;
 @property(strong) AshoreRowsView *rowsView;
+@property(strong) AshorePodsView *podsView;
 - (void)applyJSONString:(NSString *)json;
+- (void)applyK8sPanelJSONString:(NSString *)json;
+- (void)selectTab:(AshoreTab)tab byUser:(BOOL)byUser;
+- (void)autoSelectTabIfNeeded;
+- (void)relayout;
 - (void)startStop:(id)sender;
 - (void)restart:(id)sender;
 - (void)quit:(id)sender;

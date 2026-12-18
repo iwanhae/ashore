@@ -107,6 +107,7 @@ void ashoreShowPanel(void) {
 		gWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
 		gWindow.contentView = gPanel;
 	}
+	[gPanel autoSelectTabIfNeeded];
 	ashorePlaceWindow();
 	gItem.button.highlighted = YES;
 	[gWindow orderFrontRegardless];
@@ -122,6 +123,19 @@ static void applyOnMain(NSString *json) {
 		gPanel = [[AshorePanel alloc] initWithFrame:NSMakeRect(0, 0, kWidth, 80)];
 	}
 	[gPanel applyJSONString:json];
+	if (gWindow.visible) {
+		ashorePlaceWindow();
+	}
+	if (gItem != nil) {
+		gItem.button.image = [gPanel barImage];
+	}
+}
+
+static void applyK8sPanelOnMain(NSString *json) {
+	if (gPanel == nil) {
+		gPanel = [[AshorePanel alloc] initWithFrame:NSMakeRect(0, 0, kWidth, 80)];
+	}
+	[gPanel applyK8sPanelJSONString:json];
 	if (gWindow.visible) {
 		ashorePlaceWindow();
 	}
@@ -190,6 +204,21 @@ void AshoreMenuApply(const char *json) {
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
 			applyOnMain(s);
+		});
+	}
+}
+
+void AshoreMenuApplyK8sPanel(const char *json) {
+	if (json == NULL) {
+		return;
+	}
+	@autoreleasepool {
+		NSString *s = [NSString stringWithUTF8String:json];
+		if (s == nil) {
+			return;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			applyK8sPanelOnMain(s);
 		});
 	}
 }

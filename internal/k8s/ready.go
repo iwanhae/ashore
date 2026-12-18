@@ -12,7 +12,41 @@ import (
 	"time"
 )
 
-const readyCheckTimeout = 2 * time.Second
+const (
+	readyCheckTimeout = 2 * time.Second
+	defaultHTTPTimeout = 5 * time.Second
+)
+
+// NewHTTPClient builds an HTTP client configured with the TLS credentials from
+// kubeconfigPath. If timeout <= 0, it defaults to 5 seconds.
+func NewHTTPClient(kubeconfigPath string, timeout time.Duration) (*http.Client, error) {
+	if kubeconfigPath == "" {
+		return nil, fmt.Errorf("kubeconfig path is empty")
+	}
+	data, err := os.ReadFile(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("kubeconfig is empty")
+	}
+	tlsCfg, err := tlsConfigFromKubeconfig(data)
+	if err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg,
+			DialContext: (&net.Dialer{
+				Timeout: timeout,
+			}).DialContext,
+		},
+	}, nil
+}
 
 // Ready reports whether the k3s API server on 127.0.0.1:port is answering
 // /readyz with HTTP 200 using the credentials from kubeconfigPath.
@@ -20,22 +54,9 @@ func Ready(kubeconfigPath string, port int) bool {
 	if kubeconfigPath == "" || port <= 0 {
 		return false
 	}
-	data, err := os.ReadFile(kubeconfigPath)
-	if err != nil || len(data) == 0 {
-		return false
-	}
-	tlsCfg, err := tlsConfigFromKubeconfig(data)
+	client, err := NewHTTPClient(kubeconfigPath, readyCheckTimeout)
 	if err != nil {
 		return false
-	}
-	client := &http.Client{
-		Timeout: readyCheckTimeout,
-		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
-			DialContext: (&net.Dialer{
-				Timeout: readyCheckTimeout,
-			}).DialContext,
-		},
 	}
 	defer client.CloseIdleConnections()
 

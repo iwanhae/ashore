@@ -57,6 +57,23 @@ func Preview(dir string) error {
 	if err := render(flat, filepath.Join(dir, "panel-flat.png"), 0); err != nil {
 		return err
 	}
+	k8sRun, err := json.Marshal(k8sRunningFixture())
+	if err != nil {
+		return err
+	}
+	k8sStop, err := json.Marshal(series.K8sModel{State: "stopped", Port: 6443})
+	if err != nil {
+		return err
+	}
+	if err := renderTab(running, k8sRun, filepath.Join(dir, "panel-docker-k8s.png"), 1, 0); err != nil {
+		return err
+	}
+	if err := renderTab(running, k8sRun, filepath.Join(dir, "panel-k8s-dark.png"), 1, 1); err != nil {
+		return err
+	}
+	if err := renderTab(running, k8sStop, filepath.Join(dir, "panel-k8s-stopped.png"), 1, 1); err != nil {
+		return err
+	}
 	if err := renderBar(running, filepath.Join(dir, "bar.png")); err != nil {
 		return err
 	}
@@ -96,6 +113,24 @@ func render(doc []byte, path string, dark int) error {
 	dst := C.CString(path)
 	defer C.free(unsafe.Pointer(dst))
 	if C.AshoreMenuRenderPNG(body, dst, C.int(dark)) == 0 {
+		return fmt.Errorf("ashore: render %s", path)
+	}
+	return nil
+}
+
+func renderTab(dockerDoc, k8sDoc []byte, path string, dark, k8sTab int) error {
+	var dPtr, kPtr *C.char
+	if len(dockerDoc) > 0 {
+		dPtr = C.CString(string(dockerDoc))
+		defer C.free(unsafe.Pointer(dPtr))
+	}
+	if len(k8sDoc) > 0 {
+		kPtr = C.CString(string(k8sDoc))
+		defer C.free(unsafe.Pointer(kPtr))
+	}
+	dst := C.CString(path)
+	defer C.free(unsafe.Pointer(dst))
+	if C.AshoreMenuRenderTabPNG(dPtr, kPtr, dst, C.int(dark), C.int(k8sTab)) == 0 {
 		return fmt.Errorf("ashore: render %s", path)
 	}
 	return nil
@@ -157,6 +192,40 @@ func runningFixture() series.Model {
 			CPUH: cpu, MemH: mem, RxH: rx, TxH: tx,
 		},
 		Rows: rows,
+	}
+}
+
+func k8sRunningFixture() series.K8sModel {
+	n := 36
+	totCPU := wave(n, func(i int) float64 { return 120 + 40*math.Sin(float64(i)/5) })
+	totMem := wave(n, func(i int) float64 { return 380*(1<<20) + float64(i)*2*(1<<20) })
+	apiCPU := wave(n, func(i int) float64 { return 48 + 18*math.Sin(float64(i)/4) })
+	apiMem := wave(n, func(i int) float64 { return 142 * (1 << 20) })
+	pgCPU := wave(n, func(i int) float64 { return 24 + 6*math.Cos(float64(i)/6) })
+	pgMem := wave(n, func(i int) float64 { return 96 * (1 << 20) })
+	jobCPU := wave(n, func(i int) float64 { return 8 })
+	jobMem := wave(n, func(i int) float64 { return 28 * (1 << 20) })
+	sysCPU := wave(n, func(i int) float64 { return 14 })
+	sysMem := wave(n, func(i int) float64 { return 36 * (1 << 20) })
+	return series.K8sModel{
+		State:     "running",
+		Version:   "v1.37.4",
+		Port:      6443,
+		ReadyPods: 6,
+		TotalPods: 7,
+		CPU:       "142m",
+		Mem:       "412 MB",
+		CPUH:      totCPU,
+		MemH:      totMem,
+		Pods: []series.PodRow{
+			{UID: "1", Name: "api-7d9f8b-x2k9q", Namespace: "default", Status: "Running", Health: "ok", Ready: "1/1", CPU: "48m", Mem: "142 MB", CPUH: apiCPU, MemH: apiMem},
+			{UID: "2", Name: "postgres-0", Namespace: "staging", Status: "Running", Health: "ok", Ready: "1/1", CPU: "24m", Mem: "96 MB", CPUH: pgCPU, MemH: pgMem},
+			{UID: "3", Name: "worker-sync-9c4f", Namespace: "staging", Status: "CrashLoopBackOff", Health: "err", Ready: "0/1", Restarts: 3, CPU: "8m", Mem: "28 MB", CPUH: jobCPU, MemH: jobMem},
+			{UID: "4", Name: "coredns-6778b4b5cf-abc", Namespace: "kube-system", Status: "Running", Health: "ok", Ready: "1/1", System: true, CPU: "14m", Mem: "36 MB", CPUH: sysCPU, MemH: sysMem},
+			{UID: "5", Name: "local-path-provisioner-1", Namespace: "kube-system", Status: "Running", Health: "ok", Ready: "1/1", System: true, CPU: "4m", Mem: "18 MB", CPUH: sysCPU, MemH: sysMem},
+			{UID: "6", Name: "metrics-server-7b9d", Namespace: "kube-system", Status: "Running", Health: "ok", Ready: "1/1", System: true, CPU: "12m", Mem: "32 MB", CPUH: sysCPU, MemH: sysMem},
+			{UID: "7", Name: "traefik-5c9b8d-xyz", Namespace: "kube-system", Status: "Running", Health: "ok", Ready: "1/1", System: true, CPU: "18m", Mem: "48 MB", CPUH: sysCPU, MemH: sysMem},
+		},
 	}
 }
 

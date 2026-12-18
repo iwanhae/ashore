@@ -68,6 +68,10 @@ var containerActions = newContainerActionController(func() {
 	app.poke()
 })
 
+var podActions = newPodActionController(func() {
+	app.poke()
+})
+
 
 //export ashoreOnStart
 func ashoreOnStart() {
@@ -270,4 +274,28 @@ func ashoreOnContainerShell(id *C.char) {
 		return
 	}
 	containerActions.OpenShell(C.GoString(id))
+}
+
+//export ashoreOnPodLogs
+func ashoreOnPodLogs(ns, name *C.char) {
+	if ns == nil || name == nil {
+		return
+	}
+	podActions.OpenLogs(C.GoString(ns), C.GoString(name))
+}
+
+//export ashoreOnPodShell
+func ashoreOnPodShell(ns, name *C.char) {
+	if ns == nil || name == nil {
+		return
+	}
+	podActions.OpenShell(C.GoString(ns), C.GoString(name))
+}
+
+//export ashoreOnPodDelete
+func ashoreOnPodDelete(ns, name *C.char) {
+	if ns == nil || name == nil {
+		return
+	}
+	podActions.Delete(app.stateDir(), C.GoString(ns), C.GoString(name))
 }

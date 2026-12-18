@@ -19,6 +19,7 @@ const (
 // surfaced in the menu bar panel. It is safe for concurrent use.
 type errorTracker struct {
 	mu              sync.Mutex
+	unexpectedMsg   string
 	errMsg          string
 	lastState       string
 	sawRunning      bool
@@ -74,16 +75,16 @@ func (t *errorTracker) Current() string {
 	return t.errMsg
 }
 
-// Observe tracks state transitions to detect unexpected exits and automatic
-// recovery, and attaches any active error to the returned model.
-func (t *errorTracker) Observe(model series.Model) series.Model {
+// ObserveState tracks state transitions to detect unexpected exits and
+// automatic recovery, returning the active error message (if any).
+func (t *errorTracker) ObserveState(state string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	prev := t.lastState
-	t.lastState = model.State
+	t.lastState = state
 
-	switch model.State {
+	switch state {
 	case "running":
 		t.sawRunning = true
 		if prev != "running" {
@@ -97,14 +98,24 @@ func (t *errorTracker) Observe(model series.Model) series.Model {
 		}
 	case "stopped":
 		if t.sawRunning && !t.intentionalStop && t.errMsg == "" {
-			t.errMsg = unexpectedExitError
+			if t.unexpectedMsg != "" {
+				t.errMsg = t.unexpectedMsg
+			} else {
+				t.errMsg = unexpectedExitError
+			}
 		}
 		t.sawRunning = false
 		t.intentionalStop = false
 	}
 
-	if t.errMsg != "" {
-		model.Error = t.errMsg
+	return t.errMsg
+}
+
+// Observe tracks state transitions to detect unexpected exits and automatic
+// recovery, and attaches any active error to the returned model.
+func (t *errorTracker) Observe(model series.Model) series.Model {
+	if msg := t.ObserveState(model.State); msg != "" {
+		model.Error = msg
 	}
 	return model
 }

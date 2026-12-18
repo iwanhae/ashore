@@ -294,10 +294,61 @@ CGFloat rowsAreaHeight(NSDictionary *model) {
 	return MIN(rowsContentHeight(model), kRowsMax);
 }
 
-CGFloat panelHeight(NSDictionary *model) {
-	CGFloat h = kPad + kHeader + errorSectionHeight(model) + kPad;
-	if ([model[@"state"] isEqualToString:@"running"]) {
-		h += kAfterHeader + kAgg + 8 + rowsAreaHeight(model);
+CGFloat podsContentHeight(NSDictionary *k8sModel, BOOL showSystem) {
+	NSArray *pods = k8sModel[@"pods"];
+	if (![pods isKindOfClass:[NSArray class]] || pods.count == 0) {
+		return 24;
+	}
+	NSUInteger userCount = 0;
+	NSUInteger sysCount = 0;
+	for (id item in pods) {
+		if (![item isKindOfClass:[NSDictionary class]]) {
+			continue;
+		}
+		id sys = item[@"system"];
+		if ([sys isKindOfClass:[NSNumber class]] && [sys boolValue]) {
+			sysCount++;
+		} else {
+			userCount++;
+		}
+	}
+	CGFloat h = 0;
+	if (userCount > 0) {
+		h += userCount * kPodRow;
+	} else if (sysCount > 0) {
+		h += kEmptyWorkloadsRow;
+	}
+	if (sysCount > 0) {
+		h += kSystemToggleRow;
+		if (showSystem) {
+			h += sysCount * kPodRow;
+		}
+	}
+	return h > 0 ? h : 24;
+}
+
+CGFloat podsAreaHeight(NSDictionary *k8sModel, BOOL showSystem) {
+	if (![k8sModel[@"state"] isEqualToString:@"running"]) {
+		return 0;
+	}
+	return MIN(podsContentHeight(k8sModel, showSystem), kRowsMax);
+}
+
+CGFloat panelHeightForTab(NSDictionary *dockerModel, NSDictionary *k8sModel, AshoreTab tab, BOOL showSystem) {
+	NSDictionary *active = (tab == AshoreTabK8s) ? k8sModel : dockerModel;
+	CGFloat h = kPad + kHeader + errorSectionHeight(active) + kPad;
+	NSString *state = active[@"state"] ?: @"stopped";
+	if ([state isEqualToString:@"running"]) {
+		CGFloat listH = (tab == AshoreTabK8s)
+			? podsAreaHeight(k8sModel, showSystem)
+			: rowsAreaHeight(dockerModel);
+		h += kAfterHeader + kAgg + 8 + listH;
+	} else {
+		h += kAfterHeader + kEmptyState;
 	}
 	return h;
+}
+
+CGFloat panelHeight(NSDictionary *model) {
+	return panelHeightForTab(model, nil, AshoreTabDocker, NO);
 }
