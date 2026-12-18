@@ -20,17 +20,30 @@ const k8sRequestTimeout = 5 * time.Second
 
 // K8sModel is the JSON document the menu panel draws for the Kubernetes tab.
 type K8sModel struct {
-	State     string   `json:"state"`
-	Error     string   `json:"error,omitempty"`
-	Version   string   `json:"version,omitempty"`
-	Port      int      `json:"port,omitempty"`
-	ReadyPods int      `json:"readyPods"`
-	TotalPods int      `json:"totalPods"`
-	CPU       string   `json:"cpu"`
-	Mem       string   `json:"mem"`
-	CPUH      []any    `json:"cpuH"`
-	MemH      []any    `json:"memH"`
-	Pods      []PodRow `json:"pods"`
+	State      string       `json:"state"`
+	Error      string       `json:"error,omitempty"`
+	Version    string       `json:"version,omitempty"`
+	Port       int          `json:"port,omitempty"`
+	NetEnabled bool         `json:"netEnabled,omitempty"`
+	ReadyPods  int          `json:"readyPods"`
+	TotalPods  int          `json:"totalPods"`
+	CPU        string       `json:"cpu"`
+	Mem        string       `json:"mem"`
+	CPUH       []any        `json:"cpuH"`
+	MemH       []any        `json:"memH"`
+	Services   []ServiceRow `json:"services,omitempty"`
+	Pods       []PodRow     `json:"pods"`
+}
+
+// ServiceRow is one exposed Kubernetes Service shown in the menu panel.
+type ServiceRow struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Type      string `json:"type"`
+	Address   string `json:"address"`
+	URL       string `json:"url,omitempty"`
+	Ports     []int  `json:"ports,omitempty"`
+	System    bool   `json:"system,omitempty"`
 }
 
 // PodRow is one pod line with current values plus 100-point histories.
@@ -68,9 +81,10 @@ type PodSample struct {
 
 // K8sSnapshot is the result of one K8sClient.Poll call.
 type K8sSnapshot struct {
-	Version string
-	Port    int
-	Pods    []PodSample
+	Version  string
+	Port     int
+	Pods     []PodSample
+	Services []ServiceRow
 }
 
 // K8sClient reads pods, nodes, and pod metrics from the Kubernetes API server.
@@ -177,6 +191,22 @@ type k8sPodMetricsList struct {
 	} `json:"items"`
 }
 
+type k8sServiceList struct {
+	Items []struct {
+		Metadata struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		Spec struct {
+			Type  string `json:"type"`
+			Ports []struct {
+				Protocol string `json:"protocol"`
+				Port     int    `json:"port"`
+			} `json:"ports"`
+		} `json:"spec"`
+	} `json:"items"`
+}
+
 type podUsage struct {
 	cpuMilli float64
 	cpuOK    bool
@@ -256,11 +286,86 @@ func (c *K8sClient) Poll(ctx context.Context) (K8sSnapshot, error) {
 		})
 	}
 
+	var services []ServiceRow
+	var svcList k8sServiceList
+	if err := c.getJSON(ctx, "/api/v1/services", &svcList); err == nil {
+		for _, svc := range svcList.Items {
+			ns := svc.Metadata.Namespace
+			name := svc.Metadata.Name
+			if ns == "" || name == "" || (ns == "default" && name == "kubernetes") {
+				continue
+			}
+			if strings.EqualFold(svc.Spec.Type, "ExternalName") {
+				continue
+			}
+			seenPort := map[int]bool{}
+			var ports []int
+			for _, sp := range svc.Spec.Ports {
+				proto := strings.ToUpper(sp.Protocol)
+				if proto != "" && proto != "TCP" {
+					continue
+				}
+				if !isExposedServicePort(sp.Port) || seenPort[sp.Port] {
+					continue
+				}
+				seenPort[sp.Port] = true
+				ports = append(ports, sp.Port)
+			}
+			if len(ports) == 0 {
+				continue
+			}
+			sort.Ints(ports)
+			addr, rawURL := formatServiceAddress(name, ns, ports)
+			isSys := ns == "kube-system" && !strings.EqualFold(svc.Spec.Type, "LoadBalancer")
+			services = append(services, ServiceRow{
+				Name:      name,
+				Namespace: ns,
+				Type:      svc.Spec.Type,
+				Address:   addr,
+				URL:       rawURL,
+				Ports:     ports,
+				System:    isSys,
+			})
+		}
+	}
+
 	return K8sSnapshot{
-		Version: version,
-		Port:    c.port,
-		Pods:    pods,
+		Version:  version,
+		Port:     c.port,
+		Pods:     pods,
+		Services: services,
 	}, nil
+}
+
+func isExposedServicePort(port int) bool {
+	if port == 80 || port == 443 {
+		return true
+	}
+	return port >= 1024 && port <= 65535
+}
+
+func formatServiceAddress(name, namespace string, ports []int) (address, rawURL string) {
+	host := name + "." + namespace + "." + k8s.LocalDomain
+	if namespace == "default" {
+		host = name + "." + k8s.LocalDomain
+	}
+	has80, has443 := false, false
+	for _, p := range ports {
+		if p == 80 {
+			has80 = true
+		} else if p == 443 {
+			has443 = true
+		}
+	}
+	switch {
+	case has80:
+		return host, "http://" + host
+	case has443:
+		return host, "https://" + host
+	default:
+		addr := fmt.Sprintf("%s:%d", host, ports[0])
+		return addr, "http://" + addr
+	}
 }
 
 // DeletePod deletes a pod in the given namespace. HTTP 2xx and 404 are treated
@@ -535,6 +640,7 @@ func (s *K8sState) Observe(snap K8sSnapshot) K8sModel {
 	var cpuSum, memSum float64
 	cpuOK, memOK := false, false
 	readyPods := 0
+	activePods := 0
 
 	for _, p := range snap.Pods {
 		key := podKey(p)
@@ -558,8 +664,11 @@ func (s *K8sState) Observe(snap K8sSnapshot) K8sModel {
 		} else {
 			tr.mem.Push(math.NaN())
 		}
-		if p.Health == "ok" {
-			readyPods++
+		if p.Health != "done" {
+			activePods++
+			if p.Health == "ok" {
+				readyPods++
+			}
 		}
 	}
 
@@ -613,16 +722,28 @@ func (s *K8sState) Observe(snap K8sSnapshot) K8sModel {
 		return rows[i].UID < rows[j].UID
 	})
 
+	services := append([]ServiceRow(nil), snap.Services...)
+	sort.Slice(services, func(i, j int) bool {
+		if services[i].System != services[j].System {
+			return !services[i].System
+		}
+		if services[i].Namespace != services[j].Namespace {
+			return services[i].Namespace < services[j].Namespace
+		}
+		return services[i].Name < services[j].Name
+	})
+
 	return K8sModel{
 		State:     "running",
 		Version:   snap.Version,
 		Port:      snap.Port,
 		ReadyPods: readyPods,
-		TotalPods: len(snap.Pods),
+		TotalPods: activePods,
 		CPU:       formatMillicores(cpuSum, cpuOK),
 		Mem:       formatBytes(memSum, memOK),
 		CPUH:      s.totalCPU.History(),
 		MemH:      s.totalMem.History(),
+		Services:  services,
 		Pods:      rows,
 	}
 }

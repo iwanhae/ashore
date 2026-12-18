@@ -208,15 +208,21 @@ func k8sRunningFixture() series.K8sModel {
 	sysCPU := wave(n, func(i int) float64 { return 14 })
 	sysMem := wave(n, func(i int) float64 { return 36 * (1 << 20) })
 	return series.K8sModel{
-		State:     "running",
-		Version:   "v1.37.4",
-		Port:      6443,
-		ReadyPods: 6,
-		TotalPods: 7,
-		CPU:       "142m",
-		Mem:       "412 MB",
-		CPUH:      totCPU,
-		MemH:      totMem,
+		State:      "running",
+		Version:    "v1.37.4",
+		Port:       6443,
+		NetEnabled: true,
+		ReadyPods:  6,
+		TotalPods:  7,
+		CPU:        "142m",
+		Mem:        "412 MB",
+		CPUH:       totCPU,
+		MemH:       totMem,
+		Services: []series.ServiceRow{
+			{Name: "api", Namespace: "default", Type: "ClusterIP", Address: "api.ashore.local:8080", URL: "http://api.ashore.local:8080", Ports: []int{8080}},
+			{Name: "traefik", Namespace: "kube-system", Type: "LoadBalancer", Address: "traefik.kube-system.ashore.local", URL: "http://traefik.kube-system.ashore.local", Ports: []int{80, 443}},
+			{Name: "postgres", Namespace: "staging", Type: "ClusterIP", Address: "postgres.staging.ashore.local:5432", URL: "http://postgres.staging.ashore.local:5432", Ports: []int{5432}},
+		},
 		Pods: []series.PodRow{
 			{UID: "1", Name: "api-7d9f8b-x2k9q", Namespace: "default", Status: "Running", Health: "ok", Ready: "1/1", CPU: "48m", Mem: "142 MB", CPUH: apiCPU, MemH: apiMem},
 			{UID: "2", Name: "postgres-0", Namespace: "staging", Status: "Running", Health: "ok", Ready: "1/1", CPU: "24m", Mem: "96 MB", CPUH: pgCPU, MemH: pgMem},

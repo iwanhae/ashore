@@ -27,6 +27,9 @@ static const CGFloat kRowChart = 18;
 static const CGFloat kRowGap = 10;
 static const CGFloat kRow = kRowName + kRowValues + kRowChart + kRowGap;
 static const CGFloat kPodRow = 56;
+static const CGFloat kServiceHeaderRow = 20;
+static const CGFloat kServiceRow = 24;
+static const CGFloat kServiceSectionGap = 8;
 static const CGFloat kSystemToggleRow = 28;
 static const CGFloat kEmptyWorkloadsRow = 22;
 // The rows viewport never grows past this; extra rows scroll.
@@ -70,8 +73,10 @@ CGFloat panelHeight(NSDictionary *model);
 @property(strong) NSArray *rows;
 @end
 
-// AshorePodsView draws Kubernetes pod rows and a collapsible kube-system toggle.
+// AshorePodsView draws exposed Kubernetes services, pod rows, and a collapsible kube-system toggle.
 @interface AshorePodsView : NSView
+@property(strong) NSArray *services;
+@property(assign) BOOL netEnabled;
 @property(strong) NSArray *pods;
 @property(assign) BOOL showSystem;
 @property(copy) void (^onToggleSystem)(void);

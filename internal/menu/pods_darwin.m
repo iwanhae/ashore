@@ -49,6 +49,54 @@ static const CGFloat kPodBadgeRadius = 4.0;
 
 @end
 
+@interface AshoreServiceMenuTarget : NSObject
+@property(nonatomic, copy) NSString *address;
+@property(nonatomic, copy) NSString *urlString;
+@end
+
+@implementation AshoreServiceMenuTarget
+
+- (void)openInBrowser:(id)sender {
+	(void)sender;
+	if (self.urlString.length == 0) {
+		return;
+	}
+	NSURL *u = [NSURL URLWithString:self.urlString];
+	if (u != nil) {
+		[[NSWorkspace sharedWorkspace] openURL:u];
+		ashoreClosePanel();
+	}
+}
+
+- (void)copyAddress:(id)sender {
+	(void)sender;
+	if (self.address.length == 0) {
+		return;
+	}
+	NSPasteboard *pb = [NSPasteboard generalPasteboard];
+	[pb clearContents];
+	[pb setString:self.address forType:NSPasteboardTypeString];
+}
+
+- (void)copyURL:(id)sender {
+	(void)sender;
+	if (self.urlString.length == 0) {
+		return;
+	}
+	NSPasteboard *pb = [NSPasteboard generalPasteboard];
+	[pb clearContents];
+	[pb setString:self.urlString forType:NSPasteboardTypeString];
+}
+
+- (void)copyEnableCmd:(id)sender {
+	(void)sender;
+	NSPasteboard *pb = [NSPasteboard generalPasteboard];
+	[pb clearContents];
+	[pb setString:@"ashore k8s net enable" forType:NSPasteboardTypeString];
+}
+
+@end
+
 static NSColor *podHealthColor(NSString *health) {
 	if ([health isEqualToString:@"ok"]) {
 		return NSColor.systemGreenColor;
@@ -73,6 +121,13 @@ static NSColor *podStatusTextColor(NSString *health) {
 }
 
 @interface AshorePodsView () <NSMenuDelegate> {
+	NSArray *_services;
+	BOOL _netEnabled;
+	NSArray<NSDictionary *> *_visibleServices;
+	NSMutableArray<NSValue *> *_serviceRects;
+	NSRect _netHintRect;
+	NSInteger _hoveredService;
+	BOOL _hoveredNetHint;
 	NSArray *_pods;
 	NSArray<NSDictionary *> *_userPods;
 	NSArray<NSDictionary *> *_systemPods;
@@ -84,7 +139,7 @@ static NSColor *podStatusTextColor(NSString *health) {
 	NSInteger _hoveredPod;
 	BOOL _hoveredToggle;
 	BOOL _contextMenuOpen;
-	AshorePodMenuTarget *_menuTarget;
+	id _menuTarget;
 }
 @end
 
@@ -93,7 +148,9 @@ static NSColor *podStatusTextColor(NSString *health) {
 - (instancetype)initWithFrame:(NSRect)frame {
 	self = [super initWithFrame:frame];
 	if (self != nil) {
+		_hoveredService = -1;
 		_hoveredPod = -1;
+		_serviceRects = [NSMutableArray array];
 		_podRects = [NSMutableArray array];
 		_visiblePods = [NSMutableArray array];
 	}
@@ -108,6 +165,22 @@ static NSColor *podStatusTextColor(NSString *health) {
 }
 
 - (BOOL)dark { return isDark(self.effectiveAppearance); }
+
+- (NSArray *)services { return _services; }
+
+- (void)setServices:(NSArray *)services {
+	_services = services;
+	[self rebuildPartitions];
+	[self setNeedsDisplay:YES];
+}
+
+- (BOOL)netEnabled { return _netEnabled; }
+
+- (void)setNetEnabled:(BOOL)netEnabled {
+	_netEnabled = netEnabled;
+	[self rebuildPartitions];
+	[self setNeedsDisplay:YES];
+}
 
 - (NSArray *)pods { return _pods; }
 
@@ -126,6 +199,21 @@ static NSColor *podStatusTextColor(NSString *health) {
 }
 
 - (void)rebuildPartitions {
+	NSMutableArray<NSDictionary *> *visSvc = [NSMutableArray array];
+	if ([_services isKindOfClass:[NSArray class]]) {
+		for (id item in _services) {
+			if (![item isKindOfClass:[NSDictionary class]]) {
+				continue;
+			}
+			id isSys = item[@"system"];
+			if ([isSys isKindOfClass:[NSNumber class]] && [isSys boolValue]) {
+				continue;
+			}
+			[visSvc addObject:item];
+		}
+	}
+	_visibleServices = visSvc;
+
 	NSMutableArray<NSDictionary *> *user = [NSMutableArray array];
 	NSMutableArray<NSDictionary *> *sys = [NSMutableArray array];
 	if ([_pods isKindOfClass:[NSArray class]]) {
@@ -143,11 +231,25 @@ static NSColor *podStatusTextColor(NSString *health) {
 	}
 	_userPods = user;
 	_systemPods = sys;
+	[_serviceRects removeAllObjects];
 	[_podRects removeAllObjects];
 	[_visiblePods removeAllObjects];
+	_netHintRect = NSZeroRect;
 	_toggleRect = NSZeroRect;
 
 	CGFloat y = 0;
+	if (_visibleServices.count > 0) {
+		if (!_netEnabled) {
+			_netHintRect = NSMakeRect(kWidth - kPad - 130, y, 130, kServiceHeaderRow);
+		}
+		y += kServiceHeaderRow;
+		for (NSUInteger i = 0; i < _visibleServices.count; i++) {
+			[_serviceRects addObject:[NSValue valueWithRect:NSMakeRect(0, y, kWidth, kServiceRow)]];
+			y += kServiceRow;
+		}
+		y += kServiceSectionGap;
+		y += kServiceHeaderRow;
+	}
 	for (NSDictionary *pod in _userPods) {
 		[_podRects addObject:[NSValue valueWithRect:NSMakeRect(0, y, kWidth, kPodRow)]];
 		[_visiblePods addObject:pod];
@@ -167,6 +269,9 @@ static NSColor *podStatusTextColor(NSString *health) {
 			}
 		}
 	}
+	if (_hoveredService >= (NSInteger)_visibleServices.count) {
+		_hoveredService = -1;
+	}
 	if (_hoveredPod >= (NSInteger)_visiblePods.count) {
 		_hoveredPod = -1;
 	}
@@ -184,15 +289,31 @@ static NSColor *podStatusTextColor(NSString *health) {
 
 - (void)resetCursorRects {
 	[super resetCursorRects];
+	if (!NSIsEmptyRect(_netHintRect)) {
+		[self addCursorRect:_netHintRect cursor:[NSCursor pointingHandCursor]];
+	}
+	for (NSValue *v in _serviceRects) {
+		[self addCursorRect:v.rectValue cursor:[NSCursor pointingHandCursor]];
+	}
 	if (!NSIsEmptyRect(_toggleRect)) {
 		[self addCursorRect:_toggleRect cursor:[NSCursor pointingHandCursor]];
 	}
 }
 
 - (void)updateHoverAtPoint:(NSPoint)pt {
-	BOOL nextToggle = !NSIsEmptyRect(_toggleRect) && NSPointInRect(pt, _toggleRect);
+	BOOL nextNetHint = !NSIsEmptyRect(_netHintRect) && NSPointInRect(pt, _netHintRect);
+	NSInteger nextService = -1;
+	if (!nextNetHint) {
+		for (NSUInteger i = 0; i < _serviceRects.count; i++) {
+			if (NSPointInRect(pt, _serviceRects[i].rectValue)) {
+				nextService = (NSInteger)i;
+				break;
+			}
+		}
+	}
+	BOOL nextToggle = !nextNetHint && nextService == -1 && !NSIsEmptyRect(_toggleRect) && NSPointInRect(pt, _toggleRect);
 	NSInteger nextPod = -1;
-	if (!nextToggle) {
+	if (!nextNetHint && nextService == -1 && !nextToggle) {
 		for (NSUInteger i = 0; i < _podRects.count; i++) {
 			if (NSPointInRect(pt, _podRects[i].rectValue)) {
 				nextPod = (NSInteger)i;
@@ -200,7 +321,9 @@ static NSColor *podStatusTextColor(NSString *health) {
 			}
 		}
 	}
-	if (nextToggle != _hoveredToggle || nextPod != _hoveredPod) {
+	if (nextNetHint != _hoveredNetHint || nextService != _hoveredService || nextToggle != _hoveredToggle || nextPod != _hoveredPod) {
+		_hoveredNetHint = nextNetHint;
+		_hoveredService = nextService;
 		_hoveredToggle = nextToggle;
 		_hoveredPod = nextPod;
 		[self setNeedsDisplay:YES];
@@ -213,7 +336,9 @@ static NSColor *podStatusTextColor(NSString *health) {
 
 - (void)mouseExited:(NSEvent *)event {
 	(void)event;
-	if (_hoveredToggle || _hoveredPod != -1) {
+	if (_hoveredNetHint || _hoveredService != -1 || _hoveredToggle || _hoveredPod != -1) {
+		_hoveredNetHint = NO;
+		_hoveredService = -1;
 		_hoveredToggle = NO;
 		_hoveredPod = -1;
 		[self setNeedsDisplay:YES];
@@ -222,6 +347,31 @@ static NSColor *podStatusTextColor(NSString *health) {
 
 - (void)mouseDown:(NSEvent *)event {
 	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+	if (!NSIsEmptyRect(_netHintRect) && NSPointInRect(pt, _netHintRect)) {
+		NSPasteboard *pb = [NSPasteboard generalPasteboard];
+		[pb clearContents];
+		[pb setString:@"ashore k8s net enable" forType:NSPasteboardTypeString];
+		return;
+	}
+	for (NSUInteger i = 0; i < _serviceRects.count; i++) {
+		if (!NSPointInRect(pt, _serviceRects[i].rectValue)) {
+			continue;
+		}
+		NSDictionary *svc = _visibleServices[i];
+		if (_netEnabled) {
+			NSString *urlStr = [svc[@"url"] isKindOfClass:[NSString class]] ? svc[@"url"] : @"";
+			NSURL *u = urlStr.length > 0 ? [NSURL URLWithString:urlStr] : nil;
+			if (u != nil) {
+				[[NSWorkspace sharedWorkspace] openURL:u];
+				ashoreClosePanel();
+			}
+		} else {
+			NSPasteboard *pb = [NSPasteboard generalPasteboard];
+			[pb clearContents];
+			[pb setString:@"ashore k8s net enable" forType:NSPasteboardTypeString];
+		}
+		return;
+	}
 	if (!NSIsEmptyRect(_toggleRect) && NSPointInRect(pt, _toggleRect)) {
 		if (self.onToggleSystem != nil) {
 			self.onToggleSystem();
@@ -233,6 +383,50 @@ static NSColor *podStatusTextColor(NSString *health) {
 
 - (NSMenu *)menuForEvent:(NSEvent *)event {
 	NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+	for (NSUInteger i = 0; i < _serviceRects.count; i++) {
+		if (!NSPointInRect(pt, _serviceRects[i].rectValue)) {
+			continue;
+		}
+		NSDictionary *svc = _visibleServices[i];
+		NSString *addr = [svc[@"address"] isKindOfClass:[NSString class]] ? svc[@"address"] : @"";
+		NSString *urlStr = [svc[@"url"] isKindOfClass:[NSString class]] ? svc[@"url"] : @"";
+		if (addr.length == 0) {
+			return nil;
+		}
+		AshoreServiceMenuTarget *target = [[AshoreServiceMenuTarget alloc] init];
+		target.address = addr;
+		target.urlString = urlStr;
+		_menuTarget = target;
+
+		NSMenu *menu = [[NSMenu alloc] init];
+		menu.delegate = self;
+
+		if (_netEnabled && urlStr.length > 0) {
+			NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open in Browser" action:@selector(openInBrowser:) keyEquivalent:@""];
+			open.target = target;
+			[menu addItem:open];
+			[menu addItem:[NSMenuItem separatorItem]];
+		}
+
+		NSMenuItem *copyAddr = [[NSMenuItem alloc] initWithTitle:@"Copy Address" action:@selector(copyAddress:) keyEquivalent:@""];
+		copyAddr.target = target;
+		[menu addItem:copyAddr];
+
+		if (urlStr.length > 0) {
+			NSMenuItem *copyURL = [[NSMenuItem alloc] initWithTitle:@"Copy URL" action:@selector(copyURL:) keyEquivalent:@""];
+			copyURL.target = target;
+			[menu addItem:copyURL];
+		}
+
+		if (!_netEnabled) {
+			[menu addItem:[NSMenuItem separatorItem]];
+			NSMenuItem *enableCmd = [[NSMenuItem alloc] initWithTitle:@"Copy \"ashore k8s net enable\"" action:@selector(copyEnableCmd:) keyEquivalent:@""];
+			enableCmd.target = target;
+			[menu addItem:enableCmd];
+		}
+
+		return menu;
+	}
 	for (NSUInteger i = 0; i < _podRects.count; i++) {
 		if (!NSPointInRect(pt, _podRects[i].rectValue)) {
 			continue;
@@ -296,13 +490,31 @@ static NSColor *podStatusTextColor(NSString *health) {
 	(void)dirty;
 	BOOL dark = [self dark];
 
+	CGFloat y = 0;
+	if (_visibleServices.count > 0) {
+		[self drawServicesHeaderAtY:y dark:dark];
+		y += kServiceHeaderRow;
+		for (NSUInteger i = 0; i < _visibleServices.count; i++) {
+			[self drawService:_visibleServices[i] atY:y hovered:(_hoveredService == (NSInteger)i) dark:dark];
+			y += kServiceRow;
+		}
+		y += kServiceSectionGap;
+
+		// Subtle divider + PODS section header
+		[[NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.10 : 0.08] setFill];
+		NSRectFill(NSMakeRect(kPad, y - 3, kWidth - 2 * kPad, 0.5));
+		drawText(@"PODS", NSMakeRect(kPad, y + 3, 120, 14),
+			 [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold],
+			 NSColor.tertiaryLabelColor, NSTextAlignmentLeft);
+		y += kServiceHeaderRow;
+	}
+
 	if (_userPods.count == 0 && _systemPods.count == 0) {
-		drawText(@"No pods", NSMakeRect(kPad, 2, kWidth - 2 * kPad, 18),
+		drawText(@"No pods", NSMakeRect(kPad, y + 2, kWidth - 2 * kPad, 18),
 			 [NSFont systemFontOfSize:12], NSColor.tertiaryLabelColor, NSTextAlignmentLeft);
 		return;
 	}
 
-	CGFloat y = 0;
 	for (NSUInteger i = 0; i < _userPods.count; i++) {
 		[self drawPod:_userPods[i] atY:y hovered:(_hoveredPod == (NSInteger)i) dark:dark];
 		y += kPodRow;
@@ -325,6 +537,69 @@ static NSColor *podStatusTextColor(NSString *health) {
 			}
 		}
 	}
+}
+
+- (void)drawServicesHeaderAtY:(CGFloat)y dark:(BOOL)dark {
+	(void)dark;
+	drawText(@"SERVICES", NSMakeRect(kPad, y + 3, 120, 14),
+		 [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold],
+		 NSColor.tertiaryLabelColor, NSTextAlignmentLeft);
+	if (_netEnabled) {
+		drawText(@"*.ashore.local", NSMakeRect(kWidth - kPad - 130, y + 3, 130, 14),
+			 [NSFont systemFontOfSize:10 weight:NSFontWeightMedium],
+			 NSColor.secondaryLabelColor, NSTextAlignmentRight);
+	} else {
+		NSColor *hintColor = _hoveredNetHint ? NSColor.labelColor : NSColor.systemOrangeColor;
+		drawText(@"net off · copy setup", NSMakeRect(kWidth - kPad - 130, y + 3, 130, 14),
+			 [NSFont systemFontOfSize:10 weight:NSFontWeightMedium],
+			 hintColor, NSTextAlignmentRight);
+	}
+}
+
+- (void)drawService:(NSDictionary *)svc atY:(CGFloat)y hovered:(BOOL)hovered dark:(BOOL)dark {
+	if (hovered) {
+		NSRect hi = NSMakeRect(kPad - 6, y + 1, kWidth - 2 * (kPad - 6), kServiceRow - 2);
+		[[NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.08 : 0.06] setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:hi xRadius:6 yRadius:6] fill];
+	}
+
+	NSString *addr = [svc[@"address"] isKindOfClass:[NSString class]] ? svc[@"address"] : @"";
+	NSRange colon = [addr rangeOfString:@":"];
+	NSString *displayHost = colon.location != NSNotFound ? [addr substringToIndex:colon.location] : addr;
+	NSString *type = [svc[@"type"] isKindOfClass:[NSString class]] ? svc[@"type"] : @"";
+	NSArray *ports = [svc[@"ports"] isKindOfClass:[NSArray class]] ? svc[@"ports"] : @[];
+	BOOL isLB = [type isEqualToString:@"LoadBalancer"];
+
+	NSColor *dotColor = !_netEnabled ? NSColor.tertiaryLabelColor : (isLB ? NSColor.systemGreenColor : rxColor());
+	[dotColor setFill];
+	[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kPad, y + 9, kPodDotSize, kPodDotSize)] fill];
+
+	CGFloat rightX = kWidth - kPad;
+	NSString *badge = portBadge(ports);
+	if (badge != nil) {
+		NSFont *portFont = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightRegular];
+		CGFloat w = ceil([badge sizeWithAttributes:@{NSFontAttributeName: portFont}].width) + 2;
+		rightX -= w;
+		drawText(badge, NSMakeRect(rightX, y + 5, w, 14), portFont, NSColor.secondaryLabelColor, NSTextAlignmentRight);
+		rightX -= 6;
+	}
+	if (isLB) {
+		NSFont *lbFont = [NSFont systemFontOfSize:9 weight:NSFontWeightSemibold];
+		CGFloat pillW = 22;
+		rightX -= pillW;
+		NSRect pill = NSMakeRect(rightX, y + 5, pillW, 13.5);
+		[[NSColor.systemGreenColor colorWithAlphaComponent:dark ? 0.22 : 0.14] setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:pill xRadius:3.5 yRadius:3.5] fill];
+		drawText(@"LB", NSMakeRect(NSMinX(pill), y + 5.5, pillW, 12), lbFont, NSColor.systemGreenColor, NSTextAlignmentCenter);
+		rightX -= 6;
+	}
+
+	CGFloat textX = kPad + kPodDotSize + 7;
+	CGFloat textW = MAX(40, rightX - textX);
+	NSColor *addrColor = _netEnabled ? NSColor.labelColor : NSColor.secondaryLabelColor;
+	drawText(displayHost, NSMakeRect(textX, y + 4.5, textW, 15),
+		 [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium],
+		 addrColor, NSTextAlignmentLeft);
 }
 
 - (void)drawSystemToggleAtY:(CGFloat)y dark:(BOOL)dark {

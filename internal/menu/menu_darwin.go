@@ -246,7 +246,9 @@ func takeK8sSample(stateDir string, st *series.K8sState, client **series.K8sClie
 		return *last
 	}
 	snap.Port = port
-	*last = st.Observe(snap)
+	model := st.Observe(snap)
+	model.NetEnabled = k8s.InspectNet().Enabled
+	*last = model
 	return *last
 }
 

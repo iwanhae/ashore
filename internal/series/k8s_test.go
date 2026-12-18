@@ -189,6 +189,35 @@ const testMetricsJSON = `{
   ]
 }`
 
+const testServicesJSON = `{
+  "items": [
+    {
+      "metadata": {"name": "kubernetes", "namespace": "default"},
+      "spec": {"type": "ClusterIP", "ports": [{"protocol": "TCP", "port": 443}]}
+    },
+    {
+      "metadata": {"name": "ext-db", "namespace": "default"},
+      "spec": {"type": "ExternalName", "ports": [{"protocol": "TCP", "port": 5432}]}
+    },
+    {
+      "metadata": {"name": "web", "namespace": "default"},
+      "spec": {"type": "ClusterIP", "ports": [{"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}]}
+    },
+    {
+      "metadata": {"name": "api", "namespace": "staging"},
+      "spec": {"type": "ClusterIP", "ports": [{"protocol": "TCP", "port": 3000}, {"protocol": "UDP", "port": 5353}]}
+    },
+    {
+      "metadata": {"name": "traefik", "namespace": "kube-system"},
+      "spec": {"type": "LoadBalancer", "ports": [{"protocol": "TCP", "port": 443}, {"protocol": "TCP", "port": 80}]}
+    },
+    {
+      "metadata": {"name": "kube-dns", "namespace": "kube-system"},
+      "spec": {"type": "ClusterIP", "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 9153}]}
+    }
+  ]
+}`
+
 func TestK8sClientPoll_Full(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -198,6 +227,8 @@ func TestK8sClientPoll_Full(t *testing.T) {
 			_, _ = w.Write([]byte(testNodesJSON))
 		case "/apis/metrics.k8s.io/v1beta1/pods":
 			_, _ = w.Write([]byte(testMetricsJSON))
+		case "/api/v1/services":
+			_, _ = w.Write([]byte(testServicesJSON))
 		default:
 			http.NotFound(w, r)
 		}
@@ -267,6 +298,27 @@ func TestK8sClientPoll_Full(t *testing.T) {
 	job := byName["migrate-1"]
 	if job.Status != "Succeeded" || job.Health != "done" {
 		t.Errorf("migrate-1 = %+v", job)
+	}
+
+	// Services: default/kubernetes and ExternalName excluded; 4 remaining.
+	if len(snap.Services) != 4 {
+		t.Fatalf("len(Services) = %d, want 4: %+v", len(snap.Services), snap.Services)
+	}
+	svcByKey := map[string]ServiceRow{}
+	for _, s := range snap.Services {
+		svcByKey[s.Namespace+"/"+s.Name] = s
+	}
+	if w, ok := svcByKey["default/web"]; !ok || w.Address != "web.ashore.local" || w.URL != "http://web.ashore.local" || w.System || len(w.Ports) != 2 {
+		t.Errorf("default/web = %+v", w)
+	}
+	if a, ok := svcByKey["staging/api"]; !ok || a.Address != "api.staging.ashore.local:3000" || a.URL != "http://api.staging.ashore.local:3000" || a.System || len(a.Ports) != 1 || a.Ports[0] != 3000 {
+		t.Errorf("staging/api = %+v", a)
+	}
+	if tr, ok := svcByKey["kube-system/traefik"]; !ok || tr.Address != "traefik.kube-system.ashore.local" || tr.URL != "http://traefik.kube-system.ashore.local" || tr.System {
+		t.Errorf("kube-system/traefik = %+v (LoadBalancer in kube-system should not be hidden as system)", tr)
+	}
+	if dns, ok := svcByKey["kube-system/kube-dns"]; !ok || !dns.System || len(dns.Ports) != 1 || dns.Ports[0] != 9153 {
+		t.Errorf("kube-system/kube-dns = %+v (port 53 should be filtered, System=true)", dns)
 	}
 }
 
@@ -442,5 +494,25 @@ func TestK8sStateLifecycleAndSorting(t *testing.T) {
 	}
 	if st.totalCPU.count != 0 || len(st.byKey) != 0 {
 		t.Errorf("Stop should clear state, got count=%d byKey=%d", st.totalCPU.count, len(st.byKey))
+	}
+}
+
+func TestK8sStateCompletedPodsExcludedFromTotals(t *testing.T) {
+	var st K8sState
+	snap := K8sSnapshot{
+		Version: "v1.37.4",
+		Port:    6443,
+		Pods: []PodSample{
+			{UID: "u-1", Name: "coredns", Namespace: "kube-system", Status: "Running", Health: "ok", ReadyCount: 1, TotalCount: 1, System: true},
+			{UID: "u-2", Name: "helm-install-traefik", Namespace: "kube-system", Status: "Succeeded", Health: "done", ReadyCount: 0, TotalCount: 1, System: true},
+			{UID: "u-3", Name: "migrate-job", Namespace: "default", Status: "Succeeded", Health: "done", ReadyCount: 0, TotalCount: 1},
+		},
+	}
+	m := st.Observe(snap)
+	if m.ReadyPods != 1 || m.TotalPods != 1 {
+		t.Errorf("ReadyPods/TotalPods = %d/%d, want 1/1 (Succeeded pods excluded)", m.ReadyPods, m.TotalPods)
+	}
+	if len(m.Pods) != 3 {
+		t.Errorf("len(Pods) = %d, want 3 (Succeeded pods still listed)", len(m.Pods))
 	}
 }

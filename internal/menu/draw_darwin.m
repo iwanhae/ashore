@@ -295,9 +295,32 @@ CGFloat rowsAreaHeight(NSDictionary *model) {
 }
 
 CGFloat podsContentHeight(NSDictionary *k8sModel, BOOL showSystem) {
+	CGFloat h = 0;
+
+	NSArray *services = k8sModel[@"services"];
+	NSUInteger visibleServices = 0;
+	if ([services isKindOfClass:[NSArray class]]) {
+		for (id item in services) {
+			if (![item isKindOfClass:[NSDictionary class]]) {
+				continue;
+			}
+			id sys = item[@"system"];
+			if ([sys isKindOfClass:[NSNumber class]] && [sys boolValue]) {
+				continue;
+			}
+			visibleServices++;
+		}
+	}
+	if (visibleServices > 0) {
+		h += kServiceHeaderRow + visibleServices * kServiceRow + kServiceSectionGap;
+	}
+
 	NSArray *pods = k8sModel[@"pods"];
 	if (![pods isKindOfClass:[NSArray class]] || pods.count == 0) {
-		return 24;
+		return h > 0 ? h + kServiceHeaderRow + 24 : 24;
+	}
+	if (visibleServices > 0) {
+		h += kServiceHeaderRow;
 	}
 	NSUInteger userCount = 0;
 	NSUInteger sysCount = 0;
@@ -312,7 +335,6 @@ CGFloat podsContentHeight(NSDictionary *k8sModel, BOOL showSystem) {
 			userCount++;
 		}
 	}
-	CGFloat h = 0;
 	if (userCount > 0) {
 		h += userCount * kPodRow;
 	} else if (sysCount > 0) {

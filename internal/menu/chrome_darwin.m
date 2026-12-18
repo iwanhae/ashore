@@ -607,7 +607,11 @@ static BOOL stateIsLive(NSDictionary *model) {
 
 	BOOL k8sRunning = [self.k8sModel[@"state"] isEqualToString:@"running"];
 	NSArray *pods = self.k8sModel[@"pods"];
+	NSArray *services = self.k8sModel[@"services"];
+	id netEn = self.k8sModel[@"netEnabled"];
 	self.podsView.showSystem = self.showSystemPods;
+	self.podsView.netEnabled = k8sRunning && [netEn isKindOfClass:[NSNumber class]] && [netEn boolValue];
+	self.podsView.services = k8sRunning && [services isKindOfClass:[NSArray class]] ? services : @[];
 	self.podsView.pods = k8sRunning && [pods isKindOfClass:[NSArray class]] ? pods : @[];
 
 	CGFloat h = panelHeightForTab(self.model, self.k8sModel, self.activeTab, self.showSystemPods);
