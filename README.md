@@ -10,7 +10,7 @@
 [![Go](https://img.shields.io/badge/Go-1.27.4%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/github/license/iwanhae/ashore?style=flat-square)](LICENSE)
 
-[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Menu Bar](#native-menu-bar) · [Configuration](#configuration) · [CLI Reference](#cli-reference) · [Build from Source](#building-from-source)
+[Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [How It Works](#how-it-works) · [Menu Bar](#native-menu-bar) · [Configuration](#configuration) · [CLI Reference](#cli-reference) · [Build from Source](#building-from-source)
 
 </div>
 
@@ -27,6 +27,25 @@ Ashore runs `dockerd` and an optional single-node `k3s` Kubernetes cluster insid
 - **Native macOS menu bar** — Unified **Docker** and **K8s** tabs with live CPU/memory/network sparklines, clickable `*.ashore.local` Service rows and forwarded port badges, Pod & container right-click actions (`Logs`, `Shell`, `Delete`/`Restart`), and in-panel error diagnostics.
 - **macOS daily-driver ready** — Login autostart via LaunchAgent (`ashore autostart`), sleep/wake handling, automatic log rotation, shell completions (`zsh`/`bash`/`fish`), and verified self-upgrades (`ashore upgrade`).
 - **Self-contained & transparent** — Single binary with one non-stdlib dependency (`z.gfire.dev/gvx`). All state, sockets, logs, and volumes live cleanly inside `~/.ashore`.
+
+## Benchmarks
+
+Measured on a MacBook Air (Apple M2, 24 GB, macOS 26.5.2). One engine at a time, product defaults, no running containers. Cold start is the median of 3 runs from a fully stopped engine to a ready Docker API. Idle memory is host RSS after 60 seconds of settle.
+
+| | Ashore 2.1.1 | OrbStack 2.2.5 | Docker Desktop 4.103.0 | Colima 0.10.3 |
+| :--- | ---: | ---: | ---: | ---: |
+| App / install size | **49 MB** | 702 MB | 2.1 GB | 123 MB + VM disk |
+| Cold start to `docker info` | **0.75 s** | 1.10 s | 3.19 s | 9.52 s |
+| Idle memory | **372 MB** | 948 MB | 1.24 GB | 1.62 GB |
+| Idle host processes | **1** | 2 | 13 | 4 |
+| Warm `docker run --rm alpine true` | 0.32 s | 0.22 s | 0.17 s | **0.15 s** |
+| Compose up, 3 services | 3.13 s | 3.29 s | 2.70 s | **2.46 s** |
+| Bind-mount `find` over 2,000 files | 0.36 s | 0.21 s | 0.35 s | **0.16 s** |
+| Kubernetes ready | **4.9 s** | 5.3 s | not measured | 118 s |
+
+Ashore is smallest and fastest to boot, and uses the least idle memory. After containers are already running, OrbStack, Docker Desktop, and Colima are a bit quicker on `docker run`, Compose, and bind-mount `find`. Image pull times are omitted because the network dominates that measurement.
+
+Full method, raw numbers, and Kubernetes notes: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## How It Works
 
