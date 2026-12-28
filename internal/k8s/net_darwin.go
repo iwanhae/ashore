@@ -196,10 +196,20 @@ func installNetFiles() error {
 	}
 	setupScript := fmt.Sprintf(`#!/bin/sh
 set -eu
-i=1
-while [ "$i" -le 254 ]; do
-	ifconfig lo0 alias "127.20.0.$i" up 2>/dev/null || true
-	i=$((i + 1))
+addresses=$(ifconfig lo0)
+echo "$addresses" | awk '
+	$1 == "inet" { mask[$2] = $4 }
+	END {
+		for (i = 1; i <= 254; i++) {
+			ip = "127.20.0." i
+			if (!(ip in mask)) print ip, "add"
+			else if (mask[ip] != "0xffffffff") print ip, "replace"
+		}
+	}' | while read -r ip action; do
+	if [ "$action" = replace ]; then
+		ifconfig lo0 -alias "$ip"
+	fi
+	ifconfig lo0 alias "$ip" netmask 255.255.255.255 up
 done
 pfctl -a %q -f %q 2>/dev/null || pfctl -a %q -f %q
 if [ ! -f %q ]; then
